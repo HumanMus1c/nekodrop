@@ -6,19 +6,34 @@ license.workspace = true
 publish = false
 
 [dependencies]
+aes = "0.8"
+base64.workspace = true
+ctr = "0.9"
 hex.workspace = true
 nekodrop-plugin-sdk.workspace = true
+p256 = { workspace = true, features = ["ecdh"] }
+rand = "0.8"
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
+tungstenite = "0.28"
 uuid.workspace = true
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Devices_Bluetooth",
     "Devices_Bluetooth_Advertisement",
     "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Enumeration",
+    "Devices_WiFiDirect",
     "Foundation",
     "Foundation_Collections",
+    "Security_Credentials",
     "Storage_Streams",
     "Win32_System_WinRT",
 ] }
+windows-sys.workspace = true

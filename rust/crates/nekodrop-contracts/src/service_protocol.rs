@@ -24,6 +24,7 @@ pub mod commands {
     pub const PANEL_VISIBLE: &str = "panel-visible";
     pub const TOUCH: &str = "touch";
     pub const TRANSFER_DONE: &str = "transfer-done";
+    pub const HOLD_RADIO: &str = "hold-radio";
     pub const STOP: &str = "stop";
     pub const MODE: &str = "mode";
     pub const FAST_UNLOCK: &str = "fast-unlock";

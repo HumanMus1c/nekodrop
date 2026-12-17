@@ -246,6 +246,11 @@ impl ServiceLink {
             .await
     }
 
+    pub async fn hold_radio(&self, on: bool) -> bool {
+        self.send_command(json!({"do": service_protocol::commands::HOLD_RADIO, "on": on}))
+            .await
+    }
+
     pub async fn request_status(&self) -> bool {
         self.send_command(json!({"do": service_protocol::commands::STATUS}))
             .await

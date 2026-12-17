@@ -609,6 +609,7 @@ async fn run(
     }
     let mut yielded = std::collections::HashSet::<String>::new();
     let mut air_active = false;
+    let mut mtav1_hold = false;
     let mut requests = tokio::task::JoinSet::new();
     let mut recent = TransferTrace::default();
     let mut check_receiver = tokio::time::interval(Duration::from_secs(60));
@@ -1126,6 +1127,10 @@ async fn run(
                         tr.air_stopped();
                         dirty = true;
                     }
+                    "protocol.stopped" if v["protocol"] == "mtav1" => {
+                        tr.clear_mtav1_holds();
+                        dirty = true;
+                    }
                     "protocol.started" => {
                         if v["protocol"]=="quickshare"{ radio.proxy(&d.core); }
                         access.buffers.started(v["protocol"].as_str().unwrap_or_default(),&d);
@@ -1348,6 +1353,12 @@ async fn run(
                         s.tray_groups=ui.tray();
                         s.plugin_dialog=ui.dialog();
                     }
+                    {
+                        let mode = s.wifi["effectiveMode"]
+                            .as_str()
+                            .or_else(|| s.wifi["mode"].as_str());
+                        tr.set_service_concurrent(mode == Some("concurrent"));
+                    }
                     s.devices = tr.devices(&settings);
                     s.default_devices.clone_from(&settings.default_devices);
                     #[cfg(test)]
@@ -1437,17 +1448,24 @@ async fn run(
         }
         if dirty {
             let (air, mta_busy) = tr.radio_activity();
+            let mtav1_busy = tr.mtav1_busy();
             radio.yield_ble(air);
             yielded.retain(|id| tr.yield_workers().any(|name| name == id));
             for name in tr.yield_workers() {
-                let pause = air && !(name == "mta" && mta_busy);
+                let pause = air
+                    && !(name == "mta" && mta_busy)
+                    && !(name == "mtav1" && mtav1_busy);
                 if pause != yielded.contains(name)
                     && d.core.protocol("protocol.yield", &json!({"protocol":name,"on":pause})).is_ok() {
                     if pause { yielded.insert(name.clone()); } else { yielded.remove(name); }
                 }
             }
-            if air != air_active {
-                if let Some(link) = d.core.service_link() {
+            if let Some(link) = d.core.service_link() {
+                if mtav1_busy != mtav1_hold {
+                    link.hold_radio(mtav1_busy).await;
+                    mtav1_hold = mtav1_busy;
+                }
+                if air != air_active {
                     if air { link.touch().await; }
                     else if tr.finished() { link.transfer_done().await; }
                 }
@@ -1458,6 +1476,9 @@ async fn run(
     drop(radio);
     tr.look(&d.core, false);
     if let Some(link) = d.core.service_link() {
+        if mtav1_hold {
+            link.hold_radio(false).await;
+        }
         link.set_panel_visible(false).await;
         link.client_quit(Duration::from_millis(750)).await;
     }
