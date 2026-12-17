@@ -7,24 +7,31 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::{IpAddr, TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rustls::pki_types::PrivateKeyDer;
-use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use nekodrop_transfer::atomic::AtomicTempFile;
+use nekodrop_transfer::names::sanitize_incoming_name;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::{
+    ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, ServerConnection,
+    SignatureScheme, StreamOwned,
+};
 use tungstenite::handshake::derive_accept_key;
-use tungstenite::protocol::Role;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, Role};
 use tungstenite::{Message, WebSocket};
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::crypto::{
-    generate_task_id, make_send_request, make_version_negotiation, FileSpec, SendRequest,
-    TransferStatus, WsMessage, PROTOCOL_VERSION, STATUS_OK, STATUS_USER_REFUSE,
+    generate_task_id, make_send_request, make_status, make_version_negotiation, FileSpec,
+    SendRequest, TransferStatus, WsMessage, PROTOCOL_VERSION, STATUS_OK, STATUS_USER_REFUSE,
 };
 
 const CHUNK_SIZE: usize = 256 * 1024;
@@ -824,10 +831,560 @@ fn serve_zip_download(
     (shared.progress)(total, total);
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingOffer {
+    pub task_id: String,
+    pub sender_name: String,
+    pub file_name: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReceiveOutcome {
+    Stored(Vec<String>),
+    Declined,
+}
+
+#[derive(Debug, Default)]
+struct PinningCertVerifier {
+    pinned_der: Mutex<Option<Vec<u8>>>,
+}
+
+impl ServerCertVerifier for PinningCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let mut guard = self
+            .pinned_der
+            .lock()
+            .map_err(|_| rustls::Error::General("cert pin mutex poisoned".into()))?;
+        match guard.as_ref() {
+            Some(expected) if expected.as_slice() == end_entity.as_ref() => {
+                Ok(ServerCertVerified::assertion())
+            }
+            Some(_) => Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::BadEncoding,
+            )),
+            None => {
+                *guard = Some(end_entity.as_ref().to_vec());
+                Ok(ServerCertVerified::assertion())
+            }
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    #[allow(deprecated)]
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+#[allow(deprecated)]
+fn build_pinning_client_config() -> Arc<ClientConfig> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    Arc::new(
+        ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinningCertVerifier::default()))
+            .with_no_client_auth(),
+    )
+}
+
+const TCP_CONNECT_ATTEMPTS: usize = 15;
+const TCP_RETRY_INTERVAL: Duration = Duration::from_millis(800);
+const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn connect_tls_with_retry(
+    tls_cfg: &Arc<ClientConfig>,
+    host: &str,
+    port: u16,
+    cancel: &AtomicBool,
+) -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
+    let server_name = ServerName::try_from(host.to_owned())
+        .map_err(|e| format!("invalid server name '{host}': {e}"))?;
+    let mut last_err = String::new();
+    for attempt in 1..=TCP_CONNECT_ATTEMPTS {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let tcp_res = match host.parse::<IpAddr>() {
+            Ok(ip) => TcpStream::connect_timeout(&SocketAddr::new(ip, port), TCP_CONNECT_TIMEOUT),
+            Err(_) => TcpStream::connect((host, port)),
+        };
+        match tcp_res {
+            Ok(stream) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+                match ClientConnection::new(Arc::clone(tls_cfg), server_name.clone()) {
+                    Ok(mut conn) => {
+                        let mut sock = stream;
+                        match conn.complete_io(&mut sock) {
+                            Ok(_) => {
+                                eprintln!(
+                                    "mtav1: rx TLS established host={host} port={port} attempt={attempt}"
+                                );
+                                return Ok(StreamOwned::new(conn, sock));
+                            }
+                            Err(e) => {
+                                last_err = format!("TLS handshake failed: {e}");
+                                eprintln!(
+                                    "mtav1: rx TLS handshake retry host={host} port={port} attempt={attempt}: {e}"
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        return Err(format!("ClientConnection: {e}"));
+                    }
+                }
+            }
+            Err(e) => {
+                last_err = format!("TCP connect failed: {e}");
+                eprintln!(
+                    "mtav1: rx TCP connect retry host={host} port={port} attempt={attempt}: {e}"
+                );
+            }
+        }
+        if attempt < TCP_CONNECT_ATTEMPTS {
+            let deadline = Instant::now() + TCP_RETRY_INTERVAL;
+            while Instant::now() < deadline {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled".into());
+                }
+                thread::sleep(Duration::from_millis(80));
+            }
+        }
+    }
+    Err(format!("connect {host}:{port} failed: {last_err}"))
+}
+
+fn compact_status_frame(msg_id: u32, task_id: &str, status_type: i32) -> String {
+    format!(
+        "action:{msg_id}:status?{}",
+        serde_json::json!({
+            "taskId": task_id,
+            "type": status_type,
+        })
+    )
+}
+
+pub fn receive_from_peer<F, P>(
+    host: &str,
+    port: u16,
+    save_folder: &Path,
+    cancel: &AtomicBool,
+    on_offer: F,
+    mut on_progress: P,
+) -> Result<ReceiveOutcome, String>
+where
+    F: FnOnce(&IncomingOffer) -> bool,
+    P: FnMut(u64, u64),
+{
+    let tls_cfg = build_pinning_client_config();
+    let tls_ws = connect_tls_with_retry(&tls_cfg, host, port, cancel)?;
+    let ws_url = format!("wss://{host}:{port}/websocket");
+    let (mut ws, _) =
+        tungstenite::client(&ws_url, tls_ws).map_err(|e| format!("WSS connect {ws_url}: {e}"))?;
+    eprintln!("mtav1: rx WS connected {ws_url}");
+
+    let offer = loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let msg = ws.read().map_err(|e| format!("WS read failed: {e}"))?;
+        let Ok(text) = msg.into_text() else {
+            continue;
+        };
+        let Some(parsed) = WsMessage::parse(text.as_str()) else {
+            continue;
+        };
+        let lower = parsed.name.to_ascii_lowercase();
+        if parsed.msg_type == "action" && lower == "versionnegotiation" {
+            let ack = parsed.make_ack(Some(serde_json::json!({
+                "version": PROTOCOL_VERSION,
+                "threadLimit": 5,
+            })));
+            ws.send(Message::Text(ack.serialize().into()))
+                .map_err(|e| format!("send versionNegotiation ack: {e}"))?;
+        } else if parsed.msg_type == "action" && lower == "wlanbandwidth" {
+            let ack = parsed.make_ack(Some(serde_json::json!({"speed": "10.00"})));
+            ws.send(Message::Text(ack.serialize().into()))
+                .map_err(|e| format!("send wlanBandwidth ack: {e}"))?;
+        } else if parsed.msg_type == "action" && lower == "sendrequest" {
+            let payload = parsed
+                .payload
+                .as_ref()
+                .ok_or_else(|| "sendRequest missing payload".to_owned())?;
+            let req: SendRequest = serde_json::from_value(payload.clone())
+                .map_err(|e| format!("invalid sendRequest: {e}"))?;
+            // Ack sendRequest immediately before prompting the user so Android senders
+            // do not time out waiting for the ack while the popup is shown.
+            ws.send(Message::Text(parsed.make_ack(None).serialize().into()))
+                .map_err(|e| format!("send sendRequest ack: {e}"))?;
+            let offer = IncomingOffer {
+                task_id: req.task_id,
+                sender_name: req.sender_name,
+                file_name: req.file_name,
+                file_count: req.file_count.max(1),
+                total_bytes: req.total_size,
+            };
+            break offer;
+        } else if parsed.msg_type == "action" && lower == "status" {
+            let _ = ws.send(Message::Text(parsed.make_ack(None).serialize().into()));
+            return Err("sender cancelled".into());
+        } else if parsed.msg_type == "action" {
+            let _ = ws.send(Message::Text(parsed.make_ack(None).serialize().into()));
+        }
+    };
+
+    eprintln!(
+        "mtav1: rx offer sender={} file={} count={} bytes={} task_id={}",
+        offer.sender_name, offer.file_name, offer.file_count, offer.total_bytes, offer.task_id
+    );
+
+    if !on_offer(&offer) {
+        let reject_msg = make_status(
+            99,
+            &TransferStatus {
+                task_id: offer.task_id.clone(),
+                id: offer.task_id.clone(),
+                status_type: STATUS_USER_REFUSE,
+                reason: "user refuse".to_owned(),
+            },
+        );
+        let _ = ws.send(Message::Text(reject_msg.serialize().into()));
+        let _ = ws
+            .get_mut()
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_millis(300)));
+        let _ = ws.read();
+        let _ = ws.close(None);
+        return Ok(ReceiveOutcome::Declined);
+    }
+
+    // Download ZIP over a certificate-pinned TLS HTTP/1.1 keep-alive connection and
+    // keep the socket open until after the WS status exchange finishes (MIUI 127 fix).
+    let mut tls_dl = connect_tls_with_retry(&tls_cfg, host, port, cancel)?;
+    let http_req = format!(
+        "GET /download?taskId={} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n",
+        offer.task_id
+    );
+    tls_dl
+        .write_all(http_req.as_bytes())
+        .and_then(|()| tls_dl.flush())
+        .map_err(|e| format!("write GET /download: {e}"))?;
+
+    let mut tmp_zip = tempfile::tempfile().map_err(|e| format!("create temp zip: {e}"))?;
+    let downloaded_bytes = download_http_body_to_file(
+        &mut tls_dl,
+        &mut tmp_zip,
+        offer.total_bytes,
+        cancel,
+        &mut on_progress,
+    )?;
+    eprintln!("mtav1: rx downloaded zip bytes={downloaded_bytes}");
+
+    // Send completion status BEFORE unpacking: MIUI cancels with error 127 if `status`
+    // does not arrive within ~100ms of its own `onFinish`, and ZIP extraction can exceed that.
+    let status_wire = compact_status_frame(0, &offer.task_id, STATUS_OK);
+    ws.send(Message::Text(status_wire.into()))
+        .map_err(|e| format!("send completion status: {e}"))?;
+
+    let names = extract_zip_to_folder(&mut tmp_zip, save_folder, cancel)?;
+    let final_total = offer.total_bytes.max(downloaded_bytes).max(1);
+    on_progress(final_total, final_total);
+
+    // Briefly drain trailing frames from MIUI senders and ack any post-transfer action.
+    let _ = ws
+        .get_mut()
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(250)));
+    let drain_deadline = Instant::now() + Duration::from_secs(3);
+    let mut peer_closed = false;
+    while Instant::now() < drain_deadline {
+        match ws.read() {
+            Ok(Message::Text(t)) => {
+                if let Some(m) = WsMessage::parse(t.as_str()) {
+                    if m.msg_type == "action" {
+                        let _ = ws.send(Message::Text(m.make_ack(None).serialize().into()));
+                    } else if m.msg_type == "ack" && m.name.eq_ignore_ascii_case("status") {
+                        break;
+                    }
+                }
+            }
+            Ok(Message::Close(_)) | Err(_) => {
+                peer_closed = true;
+                break;
+            }
+            Ok(_) => {}
+        }
+    }
+    if !peer_closed {
+        let _ = ws.close(Some(CloseFrame {
+            code: CloseCode::Normal,
+            reason: "ok".into(),
+        }));
+        let _ = ws.read();
+    }
+    drop(tls_dl);
+    Ok(ReceiveOutcome::Stored(names))
+}
+
+fn read_crlf_line<S: Read>(stream: &mut S, max_len: usize) -> Result<String, String> {
+    let mut buf = Vec::with_capacity(64);
+    let mut byte = [0u8; 1];
+    loop {
+        let n = stream
+            .read(&mut byte)
+            .map_err(|e| format!("read HTTP chunk line: {e}"))?;
+        if n == 0 {
+            return Err("unexpected EOF while reading chunked header".into());
+        }
+        buf.push(byte[0]);
+        if buf.len() > max_len {
+            return Err("HTTP chunk header line too large".into());
+        }
+        if buf.ends_with(b"\r\n") {
+            buf.truncate(buf.len() - 2);
+            return String::from_utf8(buf)
+                .map_err(|_| "non-UTF-8 HTTP chunk header line".to_owned());
+        }
+    }
+}
+
+fn download_http_body_to_file<S: Read>(
+    stream: &mut S,
+    dest: &mut File,
+    expected_total: u64,
+    cancel: &AtomicBool,
+    on_progress: &mut impl FnMut(u64, u64),
+) -> Result<u64, String> {
+    let mut header_buf = Vec::with_capacity(1024);
+    let mut byte = [0u8; 1];
+    while !header_buf.ends_with(b"\r\n\r\n") {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let n = stream
+            .read(&mut byte)
+            .map_err(|e| format!("read HTTP status/headers: {e}"))?;
+        if n == 0 {
+            return Err("unexpected EOF while reading /download headers".into());
+        }
+        header_buf.push(byte[0]);
+        if header_buf.len() > MAX_HTTP_HEADER_BYTES {
+            return Err("HTTP response headers too large".into());
+        }
+    }
+    let header_str = String::from_utf8_lossy(&header_buf);
+    let status_line = header_str.lines().next().unwrap_or_default();
+    if !status_line.contains(" 200 ") {
+        return Err(format!("sender HTTP /download failed: {status_line}"));
+    }
+    let mut content_length = None;
+    let mut is_chunked = false;
+    for line in header_str.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse::<u64>().ok();
+            } else if k.trim().eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
+            }
+        }
+    }
+
+    let total = content_length.unwrap_or(expected_total).max(1);
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut received = 0u64;
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+
+    if is_chunked {
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            let size_line = read_crlf_line(stream, 256)?;
+            let hex_part = size_line.split(';').next().unwrap_or("").trim();
+            let mut chunk_rem = usize::from_str_radix(hex_part, 16)
+                .map_err(|_| format!("invalid HTTP chunk size: {size_line}"))?;
+            if chunk_rem == 0 {
+                // Consume optional trailer lines until the terminating blank line.
+                loop {
+                    let trailer = read_crlf_line(stream, MAX_HTTP_HEADER_BYTES)?;
+                    if trailer.is_empty() {
+                        break;
+                    }
+                }
+                break;
+            }
+            while chunk_rem > 0 {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled".into());
+                }
+                let to_read = chunk_rem.min(buf.len());
+                let n = stream
+                    .read(&mut buf[..to_read])
+                    .map_err(|e| format!("read chunked ZIP body: {e}"))?;
+                if n == 0 {
+                    return Err("unexpected EOF inside HTTP chunk".into());
+                }
+                dest.write_all(&buf[..n])
+                    .map_err(|e| format!("write temp ZIP: {e}"))?;
+                chunk_rem -= n;
+                received = received.saturating_add(n as u64);
+                if last_emit.elapsed() >= PROGRESS_INTERVAL {
+                    on_progress(received.min(total), total);
+                    last_emit = Instant::now();
+                }
+            }
+            let sep = read_crlf_line(stream, 16)?;
+            if !sep.is_empty() {
+                return Err("missing CRLF after HTTP chunk".into());
+            }
+        }
+    } else {
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            let remaining = content_length.map_or(buf.len(), |cl| {
+                usize::try_from(cl.saturating_sub(received))
+                    .unwrap_or(buf.len())
+                    .min(buf.len())
+            });
+            if remaining == 0 {
+                break;
+            }
+            let n = match stream.read(&mut buf[..remaining]) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) => return Err(format!("read ZIP body: {e}")),
+            };
+            dest.write_all(&buf[..n])
+                .map_err(|e| format!("write temp ZIP: {e}"))?;
+            received = received.saturating_add(n as u64);
+            if last_emit.elapsed() >= PROGRESS_INTERVAL {
+                on_progress(received.min(total), total);
+                last_emit = Instant::now();
+            }
+        }
+    }
+
+    dest.flush().map_err(|e| format!("flush temp ZIP: {e}"))?;
+    dest.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("rewind temp ZIP: {e}"))?;
+    on_progress(received, total.max(received));
+    Ok(received)
+}
+
+fn strip_mtav1_index_prefix(raw_name: &str) -> Result<String, String> {
+    let normalized = raw_name.replace('\\', "/");
+    let trimmed = normalized.trim_start_matches('/');
+    let mut parts = trimmed.splitn(2, '/');
+    let leaf = match (parts.next(), parts.next()) {
+        (Some(prefix), Some(rest))
+            if !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            rest
+        }
+        _ => trimmed,
+    };
+    let leaf_path = Path::new(leaf);
+    if leaf_path.components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return Err(format!("unsafe archive entry path: {raw_name}"));
+    }
+    let clean = leaf_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(sanitize_incoming_name)
+        .unwrap_or_else(|| sanitize_incoming_name(leaf));
+    Ok(clean)
+}
+
+fn extract_zip_to_folder(
+    tmp_zip: &mut File,
+    save_folder: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<String>, String> {
+    std::fs::create_dir_all(save_folder)
+        .map_err(|e| format!("create save folder {}: {e}", save_folder.display()))?;
+    let mut archive =
+        ZipArchive::new(tmp_zip).map_err(|e| format!("open downloaded ZIP: {e}"))?;
+    let mut saved_names = Vec::new();
+    let mut buf = vec![0u8; CHUNK_SIZE];
+
+    for idx in 0..archive.len() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| format!("read ZIP entry {idx}: {e}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let clean_name = strip_mtav1_index_prefix(entry.name())?;
+        let mut atomic = AtomicTempFile::new(save_folder, entry.size(), false)
+            .map_err(|e| format!("stage {}: {e}", clean_name))?;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            let n = entry
+                .read(&mut buf)
+                .map_err(|e| format!("decompress {}: {e}", clean_name))?;
+            if n == 0 {
+                break;
+            }
+            atomic
+                .write_all(&buf[..n])
+                .map_err(|e| format!("write {}: {e}", clean_name))?;
+        }
+        let final_path = atomic
+            .commit(&clean_name)
+            .map_err(|e| format!("commit {}: {e}", clean_name))?;
+        if let Some(file_name) = final_path.file_name().and_then(|s| s.to_str()) {
+            saved_names.push(file_name.to_owned());
+        }
+    }
+    Ok(saved_names)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{make_status, STATUS_OK};
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 
     #[test]
@@ -1144,5 +1701,109 @@ mod tests {
         let out = server.wait_outcome(&cancel, Duration::from_secs(10));
         client_handle.join().unwrap();
         assert_eq!(out, SendOutcome::Done);
+    }
+
+    #[test]
+    fn receive_from_peer_accept_and_decline_roundtrip_via_sender_server() {
+        // Accept path
+        let src_dir = tempfile::tempdir().unwrap();
+        let save_dir = tempfile::tempdir().unwrap();
+        let src_file = src_dir.path().join("photo.jpg");
+        let payload = vec![0xABu8; 48 * 1024];
+        std::fs::write(&src_file, &payload).unwrap();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let prep = prepare_zip(&[src_file], &cancel).unwrap();
+        let server = SenderServer::start(
+            "Phone".into(),
+            "80f1".into(),
+            prep,
+            &[],
+            Arc::new(|ip| ip.is_loopback()),
+            Arc::clone(&cancel),
+            Arc::new(|_, _| {}),
+        )
+        .unwrap();
+        let port = server.port;
+        let save_path = save_dir.path().to_path_buf();
+        let cancel_rx = Arc::clone(&cancel);
+
+        let rx_thread = thread::spawn(move || {
+            let mut progress = Vec::new();
+            let outcome = receive_from_peer(
+                "127.0.0.1",
+                port,
+                &save_path,
+                &cancel_rx,
+                |offer| offer.file_name == "photo.jpg" && offer.file_count == 1,
+                |done, total| progress.push((done, total)),
+            )
+            .unwrap();
+            (outcome, progress)
+        });
+
+        assert_eq!(
+            server.wait_outcome(&cancel, Duration::from_secs(10)),
+            SendOutcome::Done
+        );
+        let (rx_outcome, progress) = rx_thread.join().unwrap();
+        assert_eq!(rx_outcome, ReceiveOutcome::Stored(vec!["photo.jpg".into()]));
+        assert!(!progress.is_empty());
+        assert_eq!(
+            std::fs::read(save_dir.path().join("photo.jpg")).unwrap(),
+            payload
+        );
+
+        // Decline path
+        let src2 = src_dir.path().join("note.txt");
+        std::fs::write(&src2, b"decline me").unwrap();
+        let prep2 = prepare_zip(&[src2], &cancel).unwrap();
+        let server2 = SenderServer::start(
+            "Phone".into(),
+            "80f2".into(),
+            prep2,
+            &[],
+            Arc::new(|ip| ip.is_loopback()),
+            Arc::clone(&cancel),
+            Arc::new(|_, _| {}),
+        )
+        .unwrap();
+        let port2 = server2.port;
+        let save_path2 = save_dir.path().to_path_buf();
+        let cancel_rx2 = Arc::clone(&cancel);
+        let rx_decline = thread::spawn(move || {
+            receive_from_peer(
+                "127.0.0.1",
+                port2,
+                &save_path2,
+                &cancel_rx2,
+                |_| false,
+                |_, _| {},
+            )
+            .unwrap()
+        });
+        assert_eq!(
+            server2.wait_outcome(&cancel, Duration::from_secs(10)),
+            SendOutcome::Declined
+        );
+        assert_eq!(rx_decline.join().unwrap(), ReceiveOutcome::Declined);
+        assert!(!save_dir.path().join("note.txt").exists());
+    }
+
+    #[test]
+    fn download_http_body_decodes_chunked_encoding_without_eof() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\nKEEPALIVE";
+        let mut cursor = std::io::Cursor::new(&raw[..]);
+        let mut dest = tempfile::tempfile().unwrap();
+        let cancel = AtomicBool::new(false);
+        let got = download_http_body_to_file(&mut cursor, &mut dest, 11, &cancel, &mut |_, _| {})
+            .unwrap();
+        assert_eq!(got, 11);
+        let mut body = Vec::new();
+        dest.read_to_end(&mut body).unwrap();
+        assert_eq!(body, b"hello world");
+        let mut rest = Vec::new();
+        cursor.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"KEEPALIVE");
     }
 }

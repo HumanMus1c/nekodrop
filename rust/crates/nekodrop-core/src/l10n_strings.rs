@@ -1003,9 +1003,9 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("mx.hideKey", "隐藏", "Hide"),
     ("mx.showKey", "显示", "Show"),
     ("store.item.mtav1", "互传联盟（旧版 v1）", "Mutual Transfer Alliance (v1)"),
-    ("store.item.mtav1.hint", "发现 vivo、荣耀、魅族等旧版互传联盟手机并向其发送文件（实验性，按需模式）", "Discover and send files to vivo, Honor, Meizu and other legacy MTA v1 phones (experimental, On-Demand)"),
+    ("store.item.mtav1.hint", "与 vivo、荣耀、魅族等旧版互传联盟手机双向互传文件（实验性，按需模式）", "Send and receive files with vivo, Honor, Meizu and other legacy MTA v1 phones (experimental, On-Demand)"),
     ("mtav1.on", "启用互传联盟（旧版 v1）", "Enable Mutual Transfer Alliance (v1)"),
-    ("mtav1.onHint", "识别 vivo、iQOO、荣耀、魅族、联想等旧版互传联盟（v1）设备并自动跳过已支持 OPPO 互传的重复项；在按需模式下支持电脑向手机发送文件（接收功能将在后续更新加入）。", "Discover vivo, iQOO, Honor, Meizu, Lenovo and other legacy MTA v1 devices, deduplicating phones that already support OPPO Share, and send files from PC to phones in On-Demand mode (receive support coming next)."),
+    ("mtav1.onHint", "识别 vivo、iQOO、荣耀、魅族、联想等旧版互传联盟（v1）设备并自动跳过已支持 OPPO 互传的重复项；在按需模式下支持与手机双向收发文件。", "Discover vivo, iQOO, Honor, Meizu, Lenovo and other legacy MTA v1 devices, deduplicating phones that already support OPPO Share, and send or receive files in On-Demand mode."),
     ("mtav1.concurrentHint", "当前为同时模式，无线网卡由 nekodrop 接管，无法使用 Wi-Fi Direct；请切到「按需」模式后再使用互传联盟 v1。", "Concurrent mode holds the Wi-Fi adapter so Wi-Fi Direct is unavailable; switch to On-Demand mode to use MTA v1."),
     ("mtav1.tag", "互传联盟 v1", "MTA v1"),
 ];

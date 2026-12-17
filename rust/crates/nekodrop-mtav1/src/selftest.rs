@@ -10,10 +10,11 @@ use crate::protocol::{
     brand_name, is_v2_adv_service_data, MtaV1Accumulator, RawBleFrame, ADV_SERVICE_UUID,
     SCAN_RESPONSE_LEN,
 };
-use crate::transfer::prepare_zip;
+use crate::transfer::{prepare_zip, receive_from_peer, ReceiveOutcome, SendOutcome, SenderServer};
 use crate::Result;
 use std::io::Read;
-use std::sync::atomic::AtomicBool;
+use std::sync::{atomic::AtomicBool, Arc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 pub fn run() -> Result<()> {
@@ -88,6 +89,43 @@ pub fn run() -> Result<()> {
     prep.file.read_exact(&mut hdr)?;
     if u16::from_le_bytes([hdr[6], hdr[7]]) & 0x0008 != 0 {
         return Err("Stored ZIP must not carry bit-3 data descriptor".into());
+    }
+
+    // Verify offline localhost SenderServer <-> receive_from_peer roundtrip.
+    let save_dir = tempfile::tempdir()?;
+    let send_file = tmp_dir.path().join("selftest.txt");
+    let cancel_arc = Arc::new(AtomicBool::new(false));
+    let prep_rt = prepare_zip(&[send_file], &cancel_arc)?;
+    let server = SenderServer::start(
+        "SelfTestPC".into(),
+        "80f1".into(),
+        prep_rt,
+        &[],
+        Arc::new(|ip| ip.is_loopback()),
+        Arc::clone(&cancel_arc),
+        Arc::new(|_, _| {}),
+    )?;
+    let port = server.port;
+    let save_path = save_dir.path().to_path_buf();
+    let cancel_rx = Arc::clone(&cancel_arc);
+    let rx_thread = thread::spawn(move || {
+        receive_from_peer(
+            "127.0.0.1",
+            port,
+            &save_path,
+            &cancel_rx,
+            |offer| offer.file_name == "selftest.txt",
+            |_, _| {},
+        )
+    });
+    if server.wait_outcome(&cancel_arc, Duration::from_secs(10)) != SendOutcome::Done {
+        return Err("loopback SenderServer did not finish with Done".into());
+    }
+    let rx_out = rx_thread
+        .join()
+        .map_err(|_| "loopback receiver panicked".to_owned())??;
+    if rx_out != ReceiveOutcome::Stored(vec!["selftest.txt".into()]) {
+        return Err(format!("unexpected loopback receive outcome: {rx_out:?}").into());
     }
     Ok(())
 }
