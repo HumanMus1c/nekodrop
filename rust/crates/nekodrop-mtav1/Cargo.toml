@@ -11,6 +11,7 @@ base64.workspace = true
 ctr = "0.9"
 hex.workspace = true
 nekodrop-plugin-sdk.workspace = true
+nekodrop-transfer.workspace = true
 p256 = { workspace = true, features = ["ecdh"] }
 rand = "0.8"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }

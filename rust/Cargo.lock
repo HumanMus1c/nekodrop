@@ -4465,6 +4465,7 @@ dependencies = [
  "ctr",
  "hex",
  "nekodrop-plugin-sdk",
+ "nekodrop-transfer",
  "p256",
  "rand 0.8.8",
  "rcgen",

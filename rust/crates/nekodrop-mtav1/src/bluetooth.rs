@@ -5,6 +5,7 @@
 
 //! Windows WinRT BLE Active Scan worker for MTA v1 discovery and v2 deduplication.
 
+use crate::ble_peripheral::BlePeripheral;
 use crate::crypto::{
     generate_random_psk, generate_random_ssid, generate_sender_id, BleSecurity, DeviceInfo,
     P2pInfo, CATSHARE_COMPAT_VERSION, CHAR_P2P_UUID,
@@ -13,11 +14,14 @@ use crate::protocol::{
     is_v2_adv_service_data, parse_service_data_16, MtaV1Accumulator, MtaV1Sighting, RawBleFrame,
     UUID_CHAR_9954_U128, UUID_SVC_9955_U128, UUID_SVC_9999_U128,
 };
-use crate::transfer::{prepare_zip, SendOutcome, SenderServer, ServiceRadioGate};
+use crate::transfer::{
+    prepare_zip, receive_from_peer, ReceiveOutcome, SendOutcome, SenderServer, ServiceRadioGate,
+};
 use crate::wfd::{
     list_wifi_adapters, wait_for_active_adapter_diff, wait_for_wfd_adapters_down,
     wait_for_wifi_adapter_present, WifiDirectAp,
 };
+use crate::wifi_sta::WifiStaSession;
 use crate::Result;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -63,6 +67,7 @@ enum Input {
         is_v2: bool,
         sighting: MtaV1Sighting,
     },
+    IncomingP2p(P2pInfo),
     Quit,
 }
 
@@ -170,20 +175,185 @@ struct PeerRecord {
     unsupported: bool,
 }
 
-fn parse_device_name(args: &[String]) -> String {
+fn parse_arg(args: &[String], flag: &str) -> Option<String> {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        if arg == "--name" {
-            if let Some(name) = iter.next().filter(|s| !s.trim().is_empty()) {
-                return name.trim().to_owned();
+        if arg == flag {
+            if let Some(val) = iter.next().filter(|s| !s.trim().is_empty()) {
+                return Some(val.trim().to_owned());
             }
         }
     }
-    std::env::var("COMPUTERNAME")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Windows".to_owned())
+    None
+}
+
+fn parse_device_name(args: &[String]) -> String {
+    parse_arg(args, "--name").unwrap_or_else(|| {
+        std::env::var("COMPUTERNAME")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Windows".to_owned())
+    })
+}
+
+fn parse_save_folder(args: &[String]) -> PathBuf {
+    if let Some(dir) = parse_arg(args, "--folder") {
+        return PathBuf::from(dir);
+    }
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Downloads")
+}
+
+struct ActiveJob {
+    cancel: Arc<AtomicBool>,
+    answer_tx: Option<SyncSender<bool>>,
+}
+
+struct ReceiveContext {
+    rx_id: String,
+    p2p: P2pInfo,
+    save_folder: PathBuf,
+    take_all: bool,
+    cancel: Arc<AtomicBool>,
+    rx_busy: Arc<AtomicBool>,
+    radio_gate: Arc<ServiceRadioGate>,
+    jobs: Arc<Mutex<HashMap<String, ActiveJob>>>,
+}
+
+fn run_receive_job(ctx: ReceiveContext, ask_rx: mpsc::Receiver<bool>) {
+    struct BusyGuard {
+        rx_id: String,
+        rx_busy: Arc<AtomicBool>,
+    }
+    impl Drop for BusyGuard {
+        fn drop(&mut self) {
+            println!(
+                "{}",
+                json!({"event": "radio_need", "id": self.rx_id, "on": false})
+            );
+            self.rx_busy.store(false, Ordering::Release);
+        }
+    }
+    println!(
+        "{}",
+        json!({"event": "radio_need", "id": ctx.rx_id, "on": true})
+    );
+    let _busy = BusyGuard {
+        rx_id: ctx.rx_id.clone(),
+        rx_busy: Arc::clone(&ctx.rx_busy),
+    };
+
+    match ctx
+        .radio_gate
+        .wait_until_windows_owns_wifi(&ctx.cancel, Duration::from_secs(15))
+    {
+        Ok(true) => {
+            let _ = wait_for_wifi_adapter_present(&ctx.cancel, Duration::from_secs(8));
+            if ctx.cancel.load(Ordering::Relaxed) {
+                ctx.jobs.lock().unwrap().remove(&ctx.rx_id);
+                return;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+        Ok(false) => {}
+        Err(e) => {
+            println!(
+                "{}",
+                json!({"event": "lost", "id": ctx.rx_id, "reason": e})
+            );
+            ctx.jobs.lock().unwrap().remove(&ctx.rx_id);
+            return;
+        }
+    }
+
+    let sta = match WifiStaSession::connect(&ctx.p2p.ssid, &ctx.p2p.psk, &ctx.cancel) {
+        Ok(s) => s,
+        Err(e) => {
+            println!(
+                "{}",
+                json!({"event": "lost", "id": ctx.rx_id, "reason": e})
+            );
+            ctx.jobs.lock().unwrap().remove(&ctx.rx_id);
+            return;
+        }
+    };
+
+    let host = sta.gateway_ip.to_string();
+    let ask_id = ctx.rx_id.clone();
+    let folder_str = ctx.save_folder.to_string_lossy().into_owned();
+    let take_all = ctx.take_all;
+    let jobs_for_ask = Arc::clone(&ctx.jobs);
+    let cancel_for_ask = Arc::clone(&ctx.cancel);
+    let prog_id = ctx.rx_id.clone();
+
+    let res = receive_from_peer(
+        &host,
+        ctx.p2p.port,
+        &ctx.save_folder,
+        &ctx.cancel,
+        |offer| {
+            let waits = !take_all;
+            println!(
+                "{}",
+                json!({
+                    "event": "asked",
+                    "id": ask_id,
+                    "sender": offer.sender_name,
+                    "model": "MTA v1",
+                    "name": offer.file_name,
+                    "count": offer.file_count,
+                    "total": offer.total_bytes,
+                    "waits": waits
+                })
+            );
+            if take_all {
+                return true;
+            }
+            loop {
+                if cancel_for_ask.load(Ordering::Relaxed) {
+                    return false;
+                }
+                match ask_rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(decision) => return decision,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                }
+            }
+        },
+        |done, total| {
+            println!(
+                "{}",
+                json!({"event": "incoming", "id": prog_id, "done": done, "total": total})
+            );
+        },
+    );
+
+    drop(sta);
+    let _ = jobs_for_ask.lock().unwrap().remove(&ctx.rx_id);
+
+    match res {
+        Ok(ReceiveOutcome::Stored(names)) => {
+            println!(
+                "{}",
+                json!({"event": "stored", "id": ctx.rx_id, "names": names, "folder": folder_str})
+            );
+        }
+        Ok(ReceiveOutcome::Declined) => {
+            println!(
+                "{}",
+                json!({"event": "answered", "id": ctx.rx_id, "how": "declined"})
+            );
+        }
+        Err(reason) => {
+            println!(
+                "{}",
+                json!({"event": "lost", "id": ctx.rx_id, "reason": reason})
+            );
+        }
+    }
 }
 
 fn send_event(id: &str, state: &str, extra: Value) {
@@ -514,17 +684,32 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
     });
 
     let mut device_name = parse_device_name(args);
+    let save_folder = parse_save_folder(args);
     let radio_gate = Arc::new(ServiceRadioGate::new());
+    let mut discoverable = false;
+    let mut take_all = false;
     let mut watcher: Option<BluetoothLEAdvertisementWatcher> = None;
+    let mut peripheral: Option<BlePeripheral> = None;
     let mut acc = MtaV1Accumulator::new();
     let mut peers = HashMap::<String, PeerRecord>::new();
     let mut v2_addrs = HashMap::<u64, Instant>::new();
     let mut v1_verified = HashMap::<u64, Instant>::new();
     let mut probing = HashSet::<u64>::new();
-    let active_sends: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+    let active_jobs: Arc<Mutex<HashMap<String, ActiveJob>>> =
         Arc::new(Mutex::new(HashMap::new()));
+    let rx_busy = Arc::new(AtomicBool::new(false));
+    let (p2p_tx, p2p_rx) = mpsc::sync_channel::<P2pInfo>(16);
+    let tx_p2p_bridge = tx.clone();
+    thread::spawn(move || {
+        while let Ok(info) = p2p_rx.recv() {
+            if tx_p2p_bridge.send(Input::IncomingP2p(info)).is_err() {
+                break;
+            }
+        }
+    });
     let (mut looking, mut paused) = (false, false);
     let mut retry = Instant::now();
+    let mut periph_retry = Instant::now();
 
     loop {
         let now = Instant::now();
@@ -542,6 +727,24 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                 Err(e) => {
                     eprintln!("MTA v1 scan: {e}");
                     retry = now + Duration::from_secs(4);
+                }
+            }
+        }
+
+        let want_peripheral = discoverable && !paused && !radio_gate.is_concurrent();
+        if !want_peripheral && peripheral.is_some() {
+            peripheral = None;
+        } else if want_peripheral && peripheral.is_none() && now >= periph_retry {
+            let local_mac = list_wifi_adapters()
+                .into_iter()
+                .find_map(|a| a.mac)
+                .unwrap_or_else(|| "02:00:00:00:00:00".to_owned());
+            match BlePeripheral::start(&device_name, &local_mac, Arc::clone(&rx_busy), p2p_tx.clone())
+            {
+                Ok(p) => peripheral = Some(p),
+                Err(e) => {
+                    eprintln!("MTA v1 peripheral: {e}");
+                    periph_retry = now + Duration::from_secs(5);
                 }
             }
         }
@@ -633,6 +836,37 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                     }
                 }
             }
+            Ok(Input::IncomingP2p(p2p)) => {
+                if radio_gate.is_concurrent() {
+                    eprintln!("mtav1: ignoring incoming P2pInfo in Concurrent mode");
+                    continue;
+                }
+                if rx_busy.swap(true, Ordering::AcqRel) {
+                    eprintln!("mtav1: receiver busy, ignoring overlapping P2pInfo");
+                    continue;
+                }
+                let rx_id = Uuid::new_v4().to_string();
+                let cancel = Arc::new(AtomicBool::new(false));
+                let (ask_tx, ask_rx) = mpsc::sync_channel(1);
+                active_jobs.lock().unwrap().insert(
+                    rx_id.clone(),
+                    ActiveJob {
+                        cancel: Arc::clone(&cancel),
+                        answer_tx: Some(ask_tx),
+                    },
+                );
+                let ctx = ReceiveContext {
+                    rx_id,
+                    p2p,
+                    save_folder: save_folder.clone(),
+                    take_all,
+                    cancel,
+                    rx_busy: Arc::clone(&rx_busy),
+                    radio_gate: Arc::clone(&radio_gate),
+                    jobs: Arc::clone(&active_jobs),
+                };
+                thread::spawn(move || run_receive_job(ctx, ask_rx));
+            }
             Ok(Input::Command(v)) => {
                 let id = v["id"].as_str().unwrap_or_default().to_owned();
                 match v["do"].as_str().unwrap_or_default() {
@@ -660,11 +894,14 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                         }
 
                         let cancel = Arc::new(AtomicBool::new(false));
-                        active_sends
-                            .lock()
-                            .unwrap()
-                            .insert(id.clone(), Arc::clone(&cancel));
-                        let active_ref = Arc::clone(&active_sends);
+                        active_jobs.lock().unwrap().insert(
+                            id.clone(),
+                            ActiveJob {
+                                cancel: Arc::clone(&cancel),
+                                answer_tx: None,
+                            },
+                        );
+                        let jobs_ref = Arc::clone(&active_jobs);
                         let ble_address = peer.ble_address;
                         let name_copy = device_name.clone();
                         let gate_ref = Arc::clone(&radio_gate);
@@ -678,7 +915,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                                 cancel,
                                 gate_ref,
                             );
-                            active_ref.lock().unwrap().remove(&id);
+                            jobs_ref.lock().unwrap().remove(&id);
                             match out {
                                 SendOutcome::Done => send_event(&id, "done", json!({})),
                                 SendOutcome::Declined => send_event(&id, "declined", json!({})),
@@ -689,17 +926,41 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                             }
                         });
                     }
+                    "answer" => {
+                        let accept = v["accept"] == true;
+                        if let Some(job) = active_jobs.lock().unwrap().get(&id) {
+                            if let Some(tx) = &job.answer_tx {
+                                let _ = tx.send(accept);
+                            }
+                            if !accept {
+                                job.cancel.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    }
                     "cancel" => {
-                        if let Some(flag) = active_sends.lock().unwrap().get(&id) {
-                            flag.store(true, Ordering::Relaxed);
+                        if let Some(job) = active_jobs.lock().unwrap().get(&id) {
+                            job.cancel.store(true, Ordering::Relaxed);
+                            if let Some(tx) = &job.answer_tx {
+                                let _ = tx.send(false);
+                            }
                         }
                     }
                     "config" => {
+                        if let Some(b) = v["values"]["discoverable"].as_bool() {
+                            discoverable = b;
+                        }
+                        if let Some(b) = v["values"]["takeAll"].as_bool() {
+                            take_all = b;
+                        }
                         if let Some(name) = v["values"]["deviceName"]
                             .as_str()
                             .filter(|s| !s.trim().is_empty())
                         {
-                            device_name = name.trim().to_owned();
+                            let next = name.trim().to_owned();
+                            if next != device_name {
+                                device_name = next;
+                                peripheral = None;
+                            }
                         }
                     }
                     "service_state" => {
@@ -708,8 +969,11 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                         }
                     }
                     "quit" => {
-                        for flag in active_sends.lock().unwrap().values() {
-                            flag.store(true, Ordering::Relaxed);
+                        for job in active_jobs.lock().unwrap().values() {
+                            job.cancel.store(true, Ordering::Relaxed);
+                            if let Some(tx) = &job.answer_tx {
+                                let _ = tx.send(false);
+                            }
                         }
                         break;
                     }
@@ -720,6 +984,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
         }
     }
 
+    drop(peripheral);
     if let Some(w) = watcher {
         let _ = w.Stop();
     }
