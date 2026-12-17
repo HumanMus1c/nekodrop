@@ -1065,8 +1065,42 @@ fn ax201_sof_7a70_adaptive_width() {
     assert_eq!(s_false.lock().config.ax201_sof_narrow_149, Some(false));
     assert_eq!(width_of(&h_false), "80");
 }
+#[cfg_attr(test, test)]
+fn hold_radio_blocks_ondemand_wake_until_released_or_disconnected() {
+    let (s, h, t) = setup(
+        ServiceConfig {
+            mode: NetMode::OnDemand,
+            ..Default::default()
+        },
+        ChipKind::Iwx,
+    );
+    s.boot();
+    s.tick(t);
+
+    s.dispatch(7, &json!({"do":"hold-radio","on":true}), t);
+    s.dispatch(7, &json!({"do":"wake"}), t);
+    s.tick(t);
+    assert!(!h.state().radio);
+
+    s.dispatch(7, &json!({"do":"hold-radio","on":false}), t);
+    s.dispatch(7, &json!({"do":"wake"}), t + sec(1));
+    s.tick(t + sec(1));
+    assert!(h.state().radio);
+    h.line("ready on channel 6");
+    s.tick(t + sec(1));
+
+    // Holding while OnDemand radio is active returns the card, and disconnect clears the hold.
+    s.dispatch(9, &json!({"do":"hold-radio","on":true}), t + sec(2));
+    s.tick(t + sec(2));
+    assert!(!h.state().radio);
+    s.on_client_disconnect(9);
+    s.dispatch(7, &json!({"do":"wake"}), t + sec(3));
+    s.tick(t + sec(3));
+    assert!(h.state().radio);
+}
 pub fn selftest() {
     ax201_sof_7a70_adaptive_width();
+    hold_radio_blocks_ondemand_wake_until_released_or_disconnected();
     sleep_and_wake();
     sleep_wipes_the_card();
     awdl_ipv6_is_mended_once();

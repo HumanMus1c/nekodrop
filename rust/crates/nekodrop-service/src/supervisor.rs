@@ -494,6 +494,7 @@ pub struct SupervisorInner {
     pub caps: AdapterCapabilities,
     pub profiles: Vec<AdapterProfile>,
     pub visible_panels: HashSet<u64>,
+    pub radio_holds: HashSet<u64>,
     pub tx_stall: TxStallDetector,
     pub rx_deaf: RxDeafDetector,
     pub passive_wake_gate: PassiveWakeGate,
@@ -643,6 +644,7 @@ impl Supervisor {
             caps: AdapterCapabilities::INTEL_DEFAULT,
             profiles,
             visible_panels: HashSet::new(),
+            radio_holds: HashSet::new(),
             tx_stall: TxStallDetector::new(),
             rx_deaf: RxDeafDetector::new(),
             passive_wake_gate: PassiveWakeGate::new(),
@@ -911,10 +913,24 @@ impl Supervisor {
             "client-quit" => {
                 s.config.paused_after_quit = true;
                 save = true;
+                s.radio_holds.remove(&id);
                 s.panel(id, false, now);
                 s.stop();
                 s.rt.quit_return = s.rt.stopping;
                 replies.push(json!({"event":"client-quit"}))
+            }
+            "hold-radio" => {
+                if on.unwrap_or(false) {
+                    s.radio_holds.insert(id);
+                    if s.effective_mode() == NetMode::OnDemand && s.rt.wanted {
+                        s.stop();
+                    } else {
+                        return replies;
+                    }
+                } else {
+                    s.radio_holds.remove(&id);
+                    return replies;
+                }
             }
             "stop" => s.stop(),
             "touch" => {
@@ -944,6 +960,7 @@ impl Supervisor {
                 let ble = cmd["fromBle"] == true;
                 if s.config.paused_after_quit
                     || s.config.mode == NetMode::Off
+                    || (s.effective_mode() == NetMode::OnDemand && !s.radio_holds.is_empty())
                     || !wake_can_start(
                         retry,
                         s.rt.hold,
@@ -1115,6 +1132,7 @@ impl Supervisor {
     pub fn on_client_disconnect(&self, id: u64) {
         let mut s = self.lock();
         let now = Instant::now();
+        s.radio_holds.remove(&id);
         s.panel(id, false, now);
         if s.trial.is_some_and(|t| t.0 == id) {
             s.stop_trial(now);

@@ -9,8 +9,12 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 
 #[cfg(windows)]
 mod bluetooth;
+pub mod crypto;
 pub mod protocol;
 pub mod selftest;
+pub mod transfer;
+#[cfg(windows)]
+mod wfd;
 
 pub fn run() -> Result<()> {
     run_with_args(&std::env::args().skip(1).collect::<Vec<_>>())

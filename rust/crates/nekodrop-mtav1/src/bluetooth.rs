@@ -5,15 +5,27 @@
 
 //! Windows WinRT BLE Active Scan worker for MTA v1 discovery and v2 deduplication.
 
+use crate::crypto::{
+    generate_random_psk, generate_random_ssid, generate_sender_id, BleSecurity, DeviceInfo,
+    P2pInfo, CATSHARE_COMPAT_VERSION, CHAR_P2P_UUID,
+};
 use crate::protocol::{
     is_v2_adv_service_data, parse_service_data_16, MtaV1Accumulator, MtaV1Sighting, RawBleFrame,
-    UUID_SVC_9999_U128,
+    UUID_CHAR_9954_U128, UUID_SVC_9955_U128, UUID_SVC_9999_U128,
+};
+use crate::transfer::{prepare_zip, SendOutcome, SenderServer, ServiceRadioGate};
+use crate::wfd::{
+    list_wifi_adapters, wait_for_active_adapter_diff, wait_for_wfd_adapters_down,
+    wait_for_wifi_adapter_present, WifiDirectAp,
 };
 use crate::Result;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -22,10 +34,12 @@ use windows::Devices::Bluetooth::Advertisement::{
     BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher,
     BluetoothLEScanningMode,
 };
-use windows::Devices::Bluetooth::GenericAttributeProfile::GattCommunicationStatus;
+use windows::Devices::Bluetooth::GenericAttributeProfile::{
+    GattCommunicationStatus, GattWriteOption,
+};
 use windows::Devices::Bluetooth::{BluetoothCacheMode, BluetoothLEDevice};
 use windows::Foundation::TypedEventHandler;
-use windows::Storage::Streams::{DataReader, IBuffer};
+use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
 const MIN_RSSI: i16 = -90;
@@ -148,11 +162,305 @@ fn probe_has_v2_gatt(ble_address: u64) -> bool {
     done_rx.recv_timeout(PROBE_TIMEOUT).unwrap_or(false)
 }
 
-fn emit_peer(peers: &mut HashMap<String, Instant>, sighting: &MtaV1Sighting) {
-    let is_new = peers
-        .insert(sighting.peer_id.clone(), sighting.seen_at)
-        .is_none();
-    if is_new {
+struct PeerRecord {
+    seen_at: Instant,
+    ble_address: u64,
+    name: String,
+    model: String,
+    unsupported: bool,
+}
+
+fn parse_device_name(args: &[String]) -> String {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--name" {
+            if let Some(name) = iter.next().filter(|s| !s.trim().is_empty()) {
+                return name.trim().to_owned();
+            }
+        }
+    }
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Windows".to_owned())
+}
+
+fn send_event(id: &str, state: &str, extra: Value) {
+    let mut obj = serde_json::Map::new();
+    obj.insert("event".into(), json!("send"));
+    obj.insert("id".into(), json!(id));
+    obj.insert("state".into(), json!(state));
+    if let Value::Object(map) = extra {
+        for (k, v) in map {
+            obj.insert(k, v);
+        }
+    }
+    println!("{}", Value::Object(obj));
+}
+
+fn gatt_exchange_p2p(
+    ble_address: u64,
+    sender_id: &str,
+    ssid: &str,
+    psk: &str,
+    local_mac: &str,
+    port: u16,
+) -> std::result::Result<(), String> {
+    let dev = BluetoothLEDevice::FromBluetoothAddressAsync(ble_address)
+        .map_err(|e| format!("FromBluetoothAddressAsync: {e}"))?
+        .get()
+        .map_err(|e| format!("connect BLE device: {e}"))?;
+
+    let svc_res = dev
+        .GetGattServicesForUuidWithCacheModeAsync(
+            GUID::from_u128(UUID_SVC_9955_U128),
+            BluetoothCacheMode::Uncached,
+        )
+        .map_err(|e| format!("GetGattServicesForUuidWithCacheModeAsync: {e}"))?
+        .get()
+        .map_err(|e| format!("discover GATT 0x9955: {e}"))?;
+    if svc_res.Status().ok() != Some(GattCommunicationStatus::Success) {
+        return Err("GATT 0x9955 service not available".into());
+    }
+    let services = svc_res.Services().map_err(|e| format!("Services(): {e}"))?;
+    if services.Size().unwrap_or(0) == 0 {
+        return Err("GATT 0x9955 service missing".into());
+    }
+    let service = services.GetAt(0).map_err(|e| format!("GetAt(0): {e}"))?;
+
+    let status_res = service
+        .GetCharacteristicsForUuidWithCacheModeAsync(
+            GUID::from_u128(UUID_CHAR_9954_U128),
+            BluetoothCacheMode::Uncached,
+        )
+        .map_err(|e| format!("CHAR_STATUS lookup: {e}"))?
+        .get()
+        .map_err(|e| format!("CHAR_STATUS get: {e}"))?;
+    let status_char = status_res
+        .Characteristics()
+        .map_err(|e| format!("CHAR_STATUS list: {e}"))?
+        .GetAt(0)
+        .map_err(|e| format!("CHAR_STATUS GetAt(0): {e}"))?;
+
+    let read_res = status_char
+        .ReadValueWithCacheModeAsync(BluetoothCacheMode::Uncached)
+        .map_err(|e| format!("CHAR_STATUS read: {e}"))?
+        .get()
+        .map_err(|e| format!("CHAR_STATUS read get: {e}"))?;
+    if read_res.Status().ok() != Some(GattCommunicationStatus::Success) {
+        return Err(format!("CHAR_STATUS read failed: {:?}", read_res.Status()));
+    }
+    let buf = read_res.Value().map_err(|e| format!("Value(): {e}"))?;
+    let raw = read_buffer_bytes(&buf).map_err(|e| format!("read buffer: {e}"))?;
+    let peer_info: DeviceInfo =
+        serde_json::from_slice(&raw).map_err(|e| format!("parse DeviceInfo: {e}"))?;
+
+    let p2p_res = service
+        .GetCharacteristicsForUuidWithCacheModeAsync(
+            GUID::from_u128(CHAR_P2P_UUID.as_u128()),
+            BluetoothCacheMode::Uncached,
+        )
+        .map_err(|e| format!("CHAR_P2P lookup: {e}"))?
+        .get()
+        .map_err(|e| format!("CHAR_P2P get: {e}"))?;
+    let p2p_char = p2p_res
+        .Characteristics()
+        .map_err(|e| format!("CHAR_P2P list: {e}"))?
+        .GetAt(0)
+        .map_err(|e| format!("CHAR_P2P GetAt(0): {e}"))?;
+
+    let negotiated = match peer_info.key.as_deref() {
+        Some(pk) if !pk.trim().is_empty() => Some(BleSecurity::new_compatible_with_peer(pk)?),
+        _ => None,
+    };
+    let compat = peer_info.cat_share.map(|_| CATSHARE_COMPAT_VERSION);
+    let p2p_info = match &negotiated {
+        Some((sec, cipher)) => P2pInfo {
+            id: Some(sender_id.to_owned()),
+            ssid: cipher.encrypt(ssid),
+            psk: cipher.encrypt(psk),
+            mac: cipher.encrypt(local_mac),
+            port,
+            frequency: None,
+            freq: None,
+            key: Some(sec.encoded_public_key()),
+            cat_share: compat,
+        },
+        None => P2pInfo {
+            id: Some(sender_id.to_owned()),
+            ssid: ssid.to_owned(),
+            psk: psk.to_owned(),
+            mac: local_mac.to_owned(),
+            port,
+            frequency: None,
+            freq: None,
+            key: None,
+            cat_share: compat,
+        },
+    };
+    let p2p_bytes =
+        serde_json::to_vec(&p2p_info).map_err(|e| format!("serialize P2pInfo: {e}"))?;
+
+    let writer = DataWriter::new().map_err(|e| format!("DataWriter: {e}"))?;
+    writer
+        .WriteBytes(&p2p_bytes)
+        .map_err(|e| format!("WriteBytes: {e}"))?;
+    let write_buf = writer
+        .DetachBuffer()
+        .map_err(|e| format!("DetachBuffer: {e}"))?;
+    let write_res = p2p_char
+        .WriteValueWithResultAndOptionAsync(&write_buf, GattWriteOption::WriteWithResponse)
+        .map_err(|e| format!("CHAR_P2P write: {e}"))?
+        .get()
+        .map_err(|e| format!("CHAR_P2P write get: {e}"))?;
+    let write_status = write_res
+        .Status()
+        .map_err(|e| format!("GattWriteResult::Status: {e}"))?;
+    if write_status != GattCommunicationStatus::Success {
+        return Err(format!("CHAR_P2P write rejected: {write_status:?}"));
+    }
+
+    let _ = service.Close();
+    let _ = dev.Close();
+    Ok(())
+}
+
+fn run_send_job(
+    id: String,
+    ble_address: u64,
+    device_name: String,
+    paths: Vec<PathBuf>,
+    cancel: Arc<AtomicBool>,
+    radio_gate: Arc<ServiceRadioGate>,
+) -> SendOutcome {
+    let Ok(()) = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.or_else(|e| {
+        if e.code().0 == 0x0000_0001u32 as i32 {
+            Ok(())
+        } else {
+            Err(e)
+        }
+    }) else {
+        return SendOutcome::Failed("WinRT initialization failed".into());
+    };
+
+    if cancel.load(Ordering::Relaxed) {
+        return SendOutcome::Cancelled;
+    }
+
+    let handback_waited = match radio_gate.wait_until_windows_owns_wifi(&cancel, Duration::from_secs(15)) {
+        Ok(w) => w,
+        Err(e) if e == "cancelled" => return SendOutcome::Cancelled,
+        Err(e) => return SendOutcome::Failed(e),
+    };
+
+    let prepared = match prepare_zip(&paths, &cancel) {
+        Ok(p) => p,
+        Err(e) if e == "cancelled" => return SendOutcome::Cancelled,
+        Err(e) => return SendOutcome::Failed(e),
+    };
+    let total_size = prepared.zip_len.max(1);
+
+    if cancel.load(Ordering::Relaxed) {
+        return SendOutcome::Cancelled;
+    }
+    if handback_waited {
+        let _ = wait_for_wifi_adapter_present(&cancel, Duration::from_secs(8));
+        if cancel.load(Ordering::Relaxed) {
+            return SendOutcome::Cancelled;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    wait_for_wfd_adapters_down(Duration::from_secs(2));
+    let before = list_wifi_adapters();
+    let req_ssid = generate_random_ssid();
+    let req_psk = generate_random_psk();
+    let retry_window = if handback_waited {
+        Duration::from_secs(10)
+    } else {
+        Duration::from_secs(3)
+    };
+    let ap = match WifiDirectAp::start_with_retry(&req_ssid, &req_psk, &cancel, retry_window) {
+        Ok(ap) => ap,
+        Err(e) if e == "cancelled" => return SendOutcome::Cancelled,
+        Err(e) => return SendOutcome::Failed(e),
+    };
+    let adapter = wait_for_active_adapter_diff(&before, Duration::from_secs(5));
+    let local_mac = adapter
+        .p2p_mac
+        .clone()
+        .unwrap_or_else(|| "02:00:00:00:00:00".to_owned());
+
+    let sender_id = generate_sender_id();
+    let progress_id = id.clone();
+    let server = match SenderServer::start(
+        device_name,
+        sender_id.clone(),
+        prepared,
+        &adapter.ipv4_addrs,
+        Arc::clone(&cancel),
+        Arc::new(move |done, total| {
+            send_event(
+                &progress_id,
+                "sending",
+                json!({"done": done, "total": total}),
+            );
+        }),
+    ) {
+        Ok(s) => s,
+        Err(e) => return SendOutcome::Failed(e),
+    };
+
+    if cancel.load(Ordering::Relaxed) {
+        return SendOutcome::Cancelled;
+    }
+    if let Err(e) = gatt_exchange_p2p(
+        ble_address,
+        &sender_id,
+        &ap.ssid,
+        &ap.psk,
+        &local_mac,
+        server.port,
+    ) {
+        return SendOutcome::Failed(e);
+    }
+
+    send_event(&id, "asking", json!({"total": total_size}));
+    server.wait_outcome(&cancel, Duration::from_secs(120))
+}
+
+fn emit_peer(
+    peers: &mut HashMap<String, PeerRecord>,
+    sighting: &MtaV1Sighting,
+    concurrent: bool,
+) {
+    let should_emit = match peers.get_mut(&sighting.peer_id) {
+        None => {
+            peers.insert(
+                sighting.peer_id.clone(),
+                PeerRecord {
+                    seen_at: sighting.seen_at,
+                    ble_address: sighting.ble_address,
+                    name: sighting.name.clone(),
+                    model: sighting.model.clone(),
+                    unsupported: concurrent,
+                },
+            );
+            true
+        }
+        Some(existing) => {
+            existing.seen_at = sighting.seen_at;
+            existing.ble_address = sighting.ble_address;
+            let changed = existing.unsupported != concurrent
+                || existing.name != sighting.name
+                || existing.model != sighting.model;
+            existing.unsupported = concurrent;
+            existing.name = sighting.name.clone();
+            existing.model = sighting.model.clone();
+            changed
+        }
+    };
+    if should_emit {
         println!(
             "{}",
             json!({
@@ -160,9 +468,27 @@ fn emit_peer(peers: &mut HashMap<String, Instant>, sighting: &MtaV1Sighting) {
                 "id": sighting.peer_id,
                 "name": sighting.name,
                 "model": sighting.model,
-                "unsupported": true
+                "unsupported": concurrent
             })
         );
+    }
+}
+
+fn reemit_peers_for_mode(peers: &mut HashMap<String, PeerRecord>, concurrent: bool) {
+    for (id, rec) in peers.iter_mut() {
+        if rec.unsupported != concurrent {
+            rec.unsupported = concurrent;
+            println!(
+                "{}",
+                json!({
+                    "event": "peer",
+                    "id": id,
+                    "name": rec.name,
+                    "model": rec.model,
+                    "unsupported": concurrent
+                })
+            );
+        }
     }
 }
 
@@ -187,12 +513,16 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
         let _ = input.send(Input::Quit);
     });
 
+    let mut device_name = parse_device_name(args);
+    let radio_gate = Arc::new(ServiceRadioGate::new());
     let mut watcher: Option<BluetoothLEAdvertisementWatcher> = None;
     let mut acc = MtaV1Accumulator::new();
-    let mut peers = HashMap::<String, Instant>::new();
+    let mut peers = HashMap::<String, PeerRecord>::new();
     let mut v2_addrs = HashMap::<u64, Instant>::new();
     let mut v1_verified = HashMap::<u64, Instant>::new();
     let mut probing = HashSet::<u64>::new();
+    let active_sends: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
     let (mut looking, mut paused) = (false, false);
     let mut retry = Instant::now();
 
@@ -218,8 +548,8 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
 
         v2_addrs.retain(|_, at| now.saturating_duration_since(*at) <= V2_CACHE_TTL);
         v1_verified.retain(|_, at| now.saturating_duration_since(*at) <= V1_CACHE_TTL);
-        peers.retain(|id, at| {
-            let keep = now.saturating_duration_since(*at) <= PEER_TTL;
+        peers.retain(|id, rec| {
+            let keep = now.saturating_duration_since(rec.seen_at) <= PEER_TTL;
             if !keep {
                 println!("{}", json!({"event":"peer_gone","id":id}));
             }
@@ -263,7 +593,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                 }
 
                 if v1_verified.contains_key(&ble_address) {
-                    emit_peer(&mut peers, &sighting);
+                    emit_peer(&mut peers, &sighting, radio_gate.is_concurrent());
                     continue;
                 }
 
@@ -299,7 +629,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                 } else {
                     v1_verified.insert(ble_address, at);
                     if watcher.is_some() {
-                        emit_peer(&mut peers, &sighting);
+                        emit_peer(&mut peers, &sighting, radio_gate.is_concurrent());
                     }
                 }
             }
@@ -309,18 +639,80 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                     "look" => looking = v["on"] == true,
                     "radio_yield" => paused = v["on"] == true,
                     "send" => {
-                        println!(
-                            "{}",
-                            json!({
-                                "event": "send",
-                                "id": id,
-                                "state": "failed",
-                                "reason": "mta_v1_receive_only"
-                            })
-                        );
+                        let peer_id = v["peer"].as_str().unwrap_or_default().to_owned();
+                        if radio_gate.is_concurrent() {
+                            send_event(&id, "failed", json!({"reason": "mtav1_concurrent"}));
+                            continue;
+                        }
+                        let Some(peer) = peers.get(&peer_id) else {
+                            send_event(&id, "failed", json!({"reason": "gone"}));
+                            continue;
+                        };
+                        let paths: Vec<PathBuf> = v["files"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|x| x.as_str().map(PathBuf::from))
+                            .collect();
+                        if paths.is_empty() {
+                            send_event(&id, "failed", json!({"reason": "not_a_file"}));
+                            continue;
+                        }
+
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        active_sends
+                            .lock()
+                            .unwrap()
+                            .insert(id.clone(), Arc::clone(&cancel));
+                        let active_ref = Arc::clone(&active_sends);
+                        let ble_address = peer.ble_address;
+                        let name_copy = device_name.clone();
+                        let gate_ref = Arc::clone(&radio_gate);
+                        send_event(&id, "connecting", json!({}));
+                        thread::spawn(move || {
+                            let out = run_send_job(
+                                id.clone(),
+                                ble_address,
+                                name_copy,
+                                paths,
+                                cancel,
+                                gate_ref,
+                            );
+                            active_ref.lock().unwrap().remove(&id);
+                            match out {
+                                SendOutcome::Done => send_event(&id, "done", json!({})),
+                                SendOutcome::Declined => send_event(&id, "declined", json!({})),
+                                SendOutcome::Cancelled => send_event(&id, "cancelled", json!({})),
+                                SendOutcome::Failed(reason) => {
+                                    send_event(&id, "failed", json!({"reason": reason}))
+                                }
+                            }
+                        });
                     }
-                    "config" | "service_state" => {}
-                    "quit" => break,
+                    "cancel" => {
+                        if let Some(flag) = active_sends.lock().unwrap().get(&id) {
+                            flag.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    "config" => {
+                        if let Some(name) = v["values"]["deviceName"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            device_name = name.trim().to_owned();
+                        }
+                    }
+                    "service_state" => {
+                        if radio_gate.update(&v) {
+                            reemit_peers_for_mode(&mut peers, radio_gate.is_concurrent());
+                        }
+                    }
+                    "quit" => {
+                        for flag in active_sends.lock().unwrap().values() {
+                            flag.store(true, Ordering::Relaxed);
+                        }
+                        break;
+                    }
                     _ => {}
                 }
             }

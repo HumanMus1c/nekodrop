@@ -130,6 +130,8 @@ pub(super) struct Transfers {
     incoming: HashMap<String, Incoming>,
     foreground: bool,
     workers: HashSet<String>,
+    service_concurrent: bool,
+    mtav1_radio_holds: HashSet<String>,
     looking: Option<Instant>,
     pairing: XiaomiSharePairing,
     pub pulse: u64,
@@ -190,6 +192,20 @@ impl Transfers {
         let mta = self.peers.iter().any(|p| worker(&p.protocol) == "mta" && p.busy)
             || self.incoming.values().any(|r| worker(&r.protocol) == "mta");
         (air, mta)
+    }
+
+    pub fn mtav1_busy(&self) -> bool {
+        self.peers.iter().any(|p| worker(&p.protocol) == "mtav1" && p.busy)
+            || self.incoming.values().any(|r| worker(&r.protocol) == "mtav1")
+            || !self.mtav1_radio_holds.is_empty()
+    }
+
+    pub fn set_service_concurrent(&mut self, on: bool) {
+        self.service_concurrent = on;
+    }
+
+    pub fn clear_mtav1_holds(&mut self) {
+        self.mtav1_radio_holds.clear();
     }
 
     pub fn yield_workers(&self) -> impl Iterator<Item=&String> {
@@ -322,6 +338,9 @@ impl Transfers {
             }
             let _ = core.protocol("protocol.stop", &json!({"protocol":p}));
             self.peers.retain(|d| worker(&d.protocol) != p);
+            if p == "mtav1" {
+                self.mtav1_radio_holds.clear();
+            }
             false
         });
         for name in wanted {
@@ -447,11 +466,17 @@ impl Transfers {
                 "failed"|"partial"=>self.outcomes.get(&p.id).cloned().unwrap_or_else(||L::t("send.failedTitle")),
                 _=>String::new()
             };
-            if p.unsupported && status.is_empty() {
-                status = L::t("dev.mtaV1");
+            let concurrent_blocked = self.service_concurrent && worker(&p.protocol) == "mtav1";
+            let unsupported = p.unsupported || concurrent_blocked;
+            if status.is_empty() {
+                if concurrent_blocked {
+                    status = L::t("mtav1.concurrentHint");
+                } else if p.unsupported {
+                    status = L::t("dev.mtaV1");
+                }
             }
             json!({"id":p.id,"name":p.name,"model":p.model,"protocol":p.protocol,"address":p.address,
-                "protocolLabel":self.plugin_labels.get(&p.protocol).cloned().unwrap_or_else(||DefaultTarget::protocol_label(&p.protocol)),"isMta":p.protocol=="mta2","unsupported":p.unsupported,
+                "protocolLabel":self.plugin_labels.get(&p.protocol).cloned().unwrap_or_else(||DefaultTarget::protocol_label(&p.protocol)),"isMta":p.protocol=="mta2","unsupported":unsupported,
                 "deviceKind":kind,"artIconUrl":null,"status":status,"progress":pct,"busy":p.busy,
                 "stale":self.stale.contains_key(&p.id),"confirmCancel":send.is_some_and(|v|v.armed.is_some()),
                 "isDefault":DefaultDevices::contains(&defaults,p),"canCancel":p.busy,"state":p.state,"ask":ask,"forAsk":p.for_ask})
@@ -639,6 +664,13 @@ impl Transfers {
                     if protocol == "airdrop" { field(msg, "id") } else { "" }
                 }).into();
                 DeviceRoster::adopt(&mut self.peers, index);
+            }
+            "radio_need" if protocol == "mtav1" => {
+                if msg["on"] == true {
+                    self.mtav1_radio_holds.insert(id.into());
+                } else {
+                    self.mtav1_radio_holds.remove(id);
+                }
             }
             "peer_gone" => {
                 if self
@@ -1083,6 +1115,15 @@ impl Transfers {
         }
         let mut errors = vec![];
         for key in devices {
+            if self.service_concurrent
+                && self
+                    .peers
+                    .iter()
+                    .any(|p| p.id == key && worker(&p.protocol) == "mtav1")
+            {
+                errors.push(L::t("mtav1.concurrentHint"));
+                continue;
+            }
             let Some(p) = self
                 .peers
                 .iter_mut()
@@ -1506,4 +1547,38 @@ fn mtav1_unsupported_peer_projects_status_blocks_send_and_joins_yield_workers() 
     assert!(tr
         .send(&core, vec!["C:\\tmp\\a.txt".into()], vec!["mtav1:80f1".into()])
         .is_err());
+
+    tr.set_service_concurrent(true);
+    let rows_concurrent = tr.devices(&Settings::default());
+    assert_eq!(rows_concurrent[0]["unsupported"], true);
+    assert_eq!(rows_concurrent[0]["status"], L::t("mtav1.concurrentHint"));
+    let send_err = tr
+        .send(&core, vec!["C:\\tmp\\a.txt".into()], vec!["mtav1:80f1".into()])
+        .unwrap_err();
+    assert_eq!(send_err, L::t("mtav1.concurrentHint"));
+    tr.set_service_concurrent(false);
+
+    tr.event(
+        &core,
+        &json!({
+            "protocol": "mtav1",
+            "data": { "event": "radio_need", "id": "rx1", "on": true }
+        }),
+    )
+    .unwrap();
+    assert!(tr.mtav1_busy());
+    tr.event(
+        &core,
+        &json!({
+            "protocol": "mtav1",
+            "data": { "event": "radio_need", "id": "rx1", "on": false }
+        }),
+    )
+    .unwrap();
+    assert!(!tr.mtav1_busy());
+
+    let mut busy_peer = PeerDevice::new("mtav1:80f2", "Peer", "mtav1");
+    busy_peer.busy = true;
+    tr.peers.push(busy_peer);
+    assert!(tr.mtav1_busy());
 }

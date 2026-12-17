@@ -5,11 +5,15 @@
 
 //! Deterministic offline self-test for `nekodrop-mtav1`.
 
+use crate::crypto::{BleSecurity, WsMessage};
 use crate::protocol::{
     brand_name, is_v2_adv_service_data, MtaV1Accumulator, RawBleFrame, ADV_SERVICE_UUID,
     SCAN_RESPONSE_LEN,
 };
+use crate::transfer::prepare_zip;
 use crate::Result;
+use std::io::Read;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 pub fn run() -> Result<()> {
@@ -60,6 +64,30 @@ pub fn run() -> Result<()> {
     }
     if !is_v2_adv_service_data(&[(0x3333, b"v2")]) || is_v2_adv_service_data(&[(0x0116, &prefix)]) {
         return Err("v2 service data check failed".into());
+    }
+
+    // Verify ECDH + AES-256-CTR roundtrip, WsMessage framing, and Stored ZIP bit-3=0 header.
+    let bob = BleSecurity::new();
+    let (alice, alice_cipher) = BleSecurity::new_compatible_with_peer(&bob.encoded_public_key())?;
+    let bob_cipher = bob.derive_session_cipher(&alice.encoded_public_key())?;
+    let encrypted = alice_cipher.encrypt("DIRECT-AB-123456");
+    if bob_cipher.decrypt(&encrypted)? != "DIRECT-AB-123456" {
+        return Err("ECDH AES-CTR roundtrip mismatch".into());
+    }
+    let parsed_ws = WsMessage::parse(r#"action:0:status?{"taskId":"1","type":1}"#)
+        .ok_or("WsMessage parse failed")?;
+    if parsed_ws.make_ack(None).serialize() != "ack:0:status" {
+        return Err("WsMessage ack serialization mismatch".into());
+    }
+    let tmp_dir = tempfile::tempdir()?;
+    let tmp_file = tmp_dir.path().join("selftest.txt");
+    std::fs::write(&tmp_file, b"mtav1")?;
+    let cancel = AtomicBool::new(false);
+    let mut prep = prepare_zip(&[tmp_file], &cancel)?;
+    let mut hdr = [0u8; 30];
+    prep.file.read_exact(&mut hdr)?;
+    if u16::from_le_bytes([hdr[6], hdr[7]]) & 0x0008 != 0 {
+        return Err("Stored ZIP must not carry bit-3 data descriptor".into());
     }
     Ok(())
 }

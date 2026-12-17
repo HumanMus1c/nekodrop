@@ -903,6 +903,7 @@ impl SendRules {
             "unreadable" => "send.unreadableShort",
             "receiver_changed" | "gone" => "send.reselect",
             "mta_v1_receive_only" => "dev.mtaV1",
+            "mtav1_concurrent" => "mtav1.concurrentHint",
             _ => "send.genericFailure",
         }
     }
@@ -1452,6 +1453,10 @@ mod tests {
 
         // Engine failure keys & URL name shortening.
         assert_eq!(SendRules::failure_status_key("mta_v1_receive_only"), "dev.mtaV1");
+        assert_eq!(
+            SendRules::failure_status_key("mtav1_concurrent"),
+            "mtav1.concurrentHint"
+        );
         assert_eq!(SendRules::name("https://example.com/a/b"), "example.com/a/b");
     }
 
