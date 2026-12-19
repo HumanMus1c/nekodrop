@@ -43,6 +43,57 @@ impl PluginPlatformHooks for WinPluginPlatformHooks {
         let _ = dpapi::delete_module_settings(module_id);
     }
 
+    fn apple_id_plus_trust(&self, app_dir: &Path, install: bool) -> Result<(), String> {
+        use std::os::windows::process::CommandExt;
+        let script = app_dir.join("appleid-plus-trust.ps1");
+        let clear_password = || {
+            let _ = ModuleSettingsStore::new(ModuleSettingsStore::default_folder())
+                .remove("appleidplus", "contactsAppPassword");
+        };
+        if !install && !app_dir.join("appleid-plus-owned-root.txt").exists() {
+            clear_password();
+            return Ok(());
+        }
+        let mut system = [0u16; 260];
+        let n = unsafe {
+            windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(
+                system.as_mut_ptr(),
+                system.len() as u32,
+            )
+        } as usize;
+        if n == 0 || n >= system.len() {
+            return Err("cannot locate the system PowerShell".into());
+        }
+        use std::os::windows::ffi::OsStringExt;
+        let system = std::path::PathBuf::from(std::ffi::OsString::from_wide(&system[..n]))
+            .join(r"WindowsPowerShell\v1.0\powershell.exe");
+        let output = std::process::Command::new(system)
+            .env_remove("PSModulePath")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(script)
+            .args(["-Action", if install { "Install" } else { "Remove" }])
+            .creation_flags(0x08000000)
+            .output()
+            .map_err(|e| format!("Apple ID Plus root certificate: {e}"))?;
+        if output.status.success() {
+            if !install {
+                clear_password();
+            }
+            Ok(())
+        } else {
+            Err(format!(
+                "Apple ID Plus root certificate: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))
+        }
+    }
+
     fn revoke_folder_acl(&self, folder: &Path, module_id: &str) {
         let _ = sandbox::revoke_folder_acl(folder, module_id);
     }

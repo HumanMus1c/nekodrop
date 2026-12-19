@@ -141,6 +141,20 @@ const NAMES: [&str; 3] = ["nekodrop", "nekodrop-tap", "nekodrop-tap-backup"];
 pub fn station_tap_is_known_name(n: &str) -> bool {
     NAMES.iter().any(|s| s.eq_ignore_ascii_case(n))
 }
+pub fn is_awdl_adapter(name: &str, desc: &str, up: bool) -> bool {
+    up && (name.eq_ignore_ascii_case("awdl0")
+        || name
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("awdl0"))
+        || desc.to_ascii_lowercase().contains("winawdl"))
+}
+pub fn awdl_adapter_name() -> Option<String> {
+    let all = adapters();
+    all.iter()
+        .find(|a| a.up && a.name.eq_ignore_ascii_case("awdl0"))
+        .or_else(|| all.iter().find(|a| is_awdl_adapter(&a.name, &a.desc, a.up)))
+        .map(|a| a.name.clone())
+}
 pub fn station_tap_find(id: Option<Uuid>) -> Option<Adapter> {
     let mut all = adapters();
     all.sort_by_key(|a| NAMES.iter().position(|n| n.eq_ignore_ascii_case(&a.name)));
@@ -221,5 +235,10 @@ pub fn selftest() {
     }
     assert!(is_ipv4_apipa(Ipv4Addr::new(169, 254, 0, 1)));
     assert!(station_tap_is_known_name("NekoDrop-TAP"));
-    assert!(!station_tap_is_known_name("other-tap"))
+    assert!(!station_tap_is_known_name("other-tap"));
+    assert!(is_awdl_adapter("awdl0", "winawdl Tunnel", true));
+    assert!(is_awdl_adapter("awdl0 2", "Wintun Userspace Tunnel", true));
+    assert!(is_awdl_adapter("Ethernet", "winawdl Tunnel", true));
+    assert!(!is_awdl_adapter("awdl0", "winawdl Tunnel", false));
+    assert!(!is_awdl_adapter("nekodrop", "TAP-Windows Adapter V9", true));
 }

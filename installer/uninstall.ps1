@@ -270,6 +270,14 @@ Try-Step 'Service' {
   }
 }
 
+Try-Step 'Apple ID Plus root certificate' {
+  $trust = Join-Path $PSScriptRoot 'appleid-plus-trust.ps1'
+  if ([IO.Path]::GetFullPath($Target).TrimEnd('\') -ieq $PSScriptRoot.TrimEnd('\') -and
+      (Test-Path -LiteralPath $trust -PathType Leaf)) {
+    & $trust -Action Remove
+  }
+}
+
 Try-Step 'Driver package and certificate' {
   # pnputil's /format xml exists only on newer Windows 11 (24H2 and later): on
   # Windows 10 the cast failed and our packages stayed in the driver store. Then

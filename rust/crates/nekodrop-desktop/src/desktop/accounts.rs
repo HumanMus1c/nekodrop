@@ -3,9 +3,10 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use nekodrop_core::{
     appleid::{AppleIdSession, AppleIdentity, MacImport, MacImportError, SignInResult},
     identity::{country_code_for_region, import_contacts_vcf},
-    modules::{load_enabled_modules, Modules},
+    modules::{load_enabled_modules, ModuleSettingsStore, Modules},
     xiaomi_account::XiaomiLyraAccountManager as Lyra,
 };
+use nekodrop_win_platform::dpapi::WinDpapiCipher;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -56,6 +57,20 @@ pub(super) fn xiaomi() -> Value {
     json!({"phase":if account.is_some(){"signed_in"}else{"idle"},"signedIn":account.is_some(),
     "qrDataUrl":null,"userId":account.as_ref().map(|v|v.uid()).unwrap_or_default(),"nickname":"","error":""})
 }
+fn plus_active(plugins: &Path, enabled: bool) -> bool {
+    enabled
+        && load_enabled_modules(&plugins.with_file_name("modules.json")).has(Modules::APPLE_ID_PLUS)
+}
+
+const APP_PASSWORD_MODULE: &str = "appleidplus";
+const APP_PASSWORD_KEY: &str = "contactsAppPassword";
+
+fn clean_app_password(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control))
+        .then_some(value)
+}
+
 fn required<'a>(v: &'a Value, k: &str) -> Result<&'a str, String> {
     v[k].as_str()
         .filter(|s| !s.is_empty())
@@ -68,13 +83,7 @@ impl Desktop {
     }
     fn helper(&self, mode: &str) -> Result<Command, String> {
         let settings = self.core.settings().map_err(err)?;
-        let modules_file = self
-            .core
-            .paths()
-            .plugins
-            .with_file_name("modules.json");
-        let plus = load_enabled_modules(&modules_file).has(Modules::APPLE_ID_PLUS)
-            && settings.apple_id_plus_on;
+        let plus = plus_active(&self.core.paths().plugins, settings.apple_id_plus_on);
         let (folder, name) = if plus {
             ("appleid-plus", "appleid-plus.exe")
         } else {
@@ -100,7 +109,24 @@ impl Desktop {
             .stderr(Stdio::null())
             .env("APPLEID_OUT", &out)
             .env("APPLEID_LOG", out.join("appleid.log"))
-            .env("APPLEID_CC", country());
+            .env("APPLEID_CC", country())
+            .env("APPLEID_LANG", &settings.language)
+            .env(
+                "APPLEID_PLUS_NO_HEADER_FALLBACK",
+                if plus && settings.apple_id_plus_no_header_fallback {
+                    "1"
+                } else {
+                    "0"
+                },
+            )
+            .env(
+                "APPLEID_PLUS_APP_PASSWORD_CONTACTS",
+                if plus && settings.apple_id_plus_app_password_contacts {
+                    "1"
+                } else {
+                    "0"
+                },
+            );
         for (key, value) in [
             ("APPLEID_CLIENT_INFO", &settings.apple_id_client_info),
             ("APPLEID_USER_AGENT", &settings.apple_id_user_agent),
@@ -191,6 +217,58 @@ impl Desktop {
         }
         Ok(dto)
     }
+    fn app_password_store(&self) -> ModuleSettingsStore {
+        ModuleSettingsStore::new(self.core.paths().settings.with_file_name("module-settings"))
+    }
+
+    fn load_saved_app_password(&self) -> Option<String> {
+        self.app_password_store()
+            .load(APP_PASSWORD_MODULE, &WinDpapiCipher)
+            .get(APP_PASSWORD_KEY)
+            .and_then(|value| clean_app_password(value).map(str::to_owned))
+    }
+
+    fn save_saved_app_password(&self, password: &str) -> Result<(), String> {
+        self.app_password_store()
+            .save(
+                APP_PASSWORD_MODULE,
+                APP_PASSWORD_KEY,
+                password,
+                true,
+                &WinDpapiCipher,
+            )
+            .map_err(|e| format!("{}: {e}", L::t("aid.plusContactKeySaveFailed")))
+    }
+
+    pub(super) fn clear_saved_app_password(&self) {
+        let _ = self
+            .app_password_store()
+            .remove(APP_PASSWORD_MODULE, APP_PASSWORD_KEY);
+    }
+
+    async fn sync_app_password_contacts(&self, email: &str, password: &str) -> Result<(), String> {
+        let mut child = self
+            .helper("--contacts-app-password")?
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(err)?;
+        let mut stdin = child.stdin.take().ok_or("missing contacts input pipe")?;
+        stdin
+            .write_all(format!("{}\n", json!({"email":email,"password":password})).as_bytes())
+            .await
+            .map_err(err)?;
+        drop(stdin);
+        let status = tokio::time::timeout(Duration::from_secs(180), child.wait())
+            .await
+            .map_err(|_| "contacts timeout")?
+            .map_err(err)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("CardDAV helper failed".into())
+        }
+    }
+
     pub(super) async fn account_action(&self, cmd: &str, a: &Value) -> Reply {
         let out = AppleIdentity::default_out_dir();
         match cmd {
@@ -198,7 +276,38 @@ impl Desktop {
                 self.accounts.apple.lock().await.take();
                 Ok(Value::Null)
             }
-            "appleid_status" => Ok(apple()),
+            "appleid_status" => {
+                let settings = self.core.settings().map_err(err)?;
+                let mut status = apple();
+                status["plusNoHeaderFallback"] = json!(settings.apple_id_plus_no_header_fallback);
+                status["plusAppPasswordContacts"] =
+                    json!(settings.apple_id_plus_app_password_contacts);
+                let plus_enabled =
+                    plus_active(&self.core.paths().plugins, settings.apple_id_plus_on);
+                status["plusEnabled"] = json!(plus_enabled);
+                status["plusHasAppPassword"] = json!(
+                    plus_enabled
+                        && settings.apple_id_plus_app_password_contacts
+                        && self.load_saved_app_password().is_some()
+                );
+                Ok(status)
+            }
+            "appleid_save_app_password" => {
+                let settings = self.core.settings().map_err(err)?;
+                if !plus_active(&self.core.paths().plugins, settings.apple_id_plus_on)
+                    || !settings.apple_id_plus_app_password_contacts
+                {
+                    return Err(L::t("aid.plusContactKeyNeeded"));
+                }
+                let password = clean_app_password(a["password"].as_str().unwrap_or_default())
+                    .ok_or_else(|| L::t("aid.plusContactKeyInvalid"))?;
+                self.save_saved_app_password(password)?;
+                Ok(Value::Null)
+            }
+            "appleid_clear_app_password" => {
+                self.clear_saved_app_password();
+                Ok(Value::Null)
+            }
             "appleid_sign_in" | "appleid_submit_2fa" => tokio::time::timeout(
                 Duration::from_secs(600),
                 self.apple_login(a, cmd == "appleid_sign_in"),
@@ -206,10 +315,11 @@ impl Desktop {
             .await
             .map_err(|_| L::t("aid.ended"))?,
             "appleid_sign_out" => {
-                let mut writer=self.accounts.apple.lock().await;
+                let mut writer = self.accounts.apple.lock().await;
                 writer.take();
                 let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA not set")?;
                 AppleIdSession::sign_out(&out, Path::new(&local));
+                self.clear_saved_app_password();
                 self.account_patch(&json!({"AppleIdOn":false}))
             }
             "appleid_reset_adi" => {
@@ -217,12 +327,41 @@ impl Desktop {
                 Ok(Value::Null)
             }
             "appleid_refresh" | "appleid_auto_refresh" => {
-                let writer=self.accounts.apple.try_lock().map_err(|_|L::t("aid.ended"))?;
-                if writer.is_some(){return Err(L::t("aid.ended"))}
-                if AppleIdentity::source(&out)!="appleid" ||
-                    (cmd=="appleid_auto_refresh" && !self.core.settings().map_err(err)?.apple_id_on) {
+                let writer = self
+                    .accounts
+                    .apple
+                    .try_lock()
+                    .map_err(|_| L::t("aid.ended"))?;
+                if writer.is_some() {
+                    return Err(L::t("aid.ended"));
+                }
+                if AppleIdentity::source(&out) != "appleid"
+                    || (cmd == "appleid_auto_refresh"
+                        && !self.core.settings().map_err(err)?.apple_id_on)
+                {
                     return Ok(apple());
                 }
+                let settings = self.core.settings().map_err(err)?;
+                let app_password_contacts = settings.apple_id_plus_app_password_contacts
+                    && plus_active(&self.core.paths().plugins, settings.apple_id_plus_on);
+                let supplied_password = match a.get("password") {
+                    Some(Value::String(value)) => Some(
+                        clean_app_password(value)
+                            .ok_or_else(|| L::t("aid.plusContactKeyInvalid"))?
+                            .to_owned(),
+                    ),
+                    _ => None,
+                };
+                let contact_password = if app_password_contacts && cmd == "appleid_refresh" {
+                    Some(match supplied_password.clone() {
+                        Some(password) => password,
+                        None => self
+                            .load_saved_app_password()
+                            .ok_or_else(|| L::t("aid.plusContactKeyNeeded"))?,
+                    })
+                } else {
+                    None
+                };
                 if !self
                     .helper("--refresh")?
                     .status()
@@ -232,7 +371,31 @@ impl Desktop {
                 {
                     return Err(L::t("aid.ended"));
                 }
-                let _ = self.helper("--contacts")?.status().await;
+                if app_password_contacts {
+                    if let Some(password) = contact_password {
+                        let email = AppleIdentity::account(&out);
+                        if email.is_empty()
+                            || self
+                                .sync_app_password_contacts(&email, &password)
+                                .await
+                                .is_err()
+                        {
+                            // Identity renewal succeeded and still needs to be published to the receiver.
+                            let mut status = apple();
+                            status["contactsError"] = json!(L::t("aid.plusContactsFailed"));
+                            return Ok(status);
+                        }
+                        if supplied_password.is_some() {
+                            if let Err(error) = self.save_saved_app_password(&password) {
+                                let mut status = apple();
+                                status["contactsError"] = json!(error);
+                                return Ok(status);
+                            }
+                        }
+                    }
+                } else {
+                    let _ = self.helper("--contacts")?.status().await;
+                }
                 Ok(apple())
             }
             "appleid_import_contacts_vcf" => {
@@ -312,7 +475,7 @@ impl Desktop {
                 if let Some(task) = self.accounts.xiaomi.lock().await.take() {
                     task.abort();
                 }
-                Err("小米互传模块未安装".into())
+                Err(L::t("mx.err.notInstalled"))
             }
             "xiaomi_lyra_start_qr_login" => {
                 let mut slot = self.accounts.xiaomi.lock().await;

@@ -305,6 +305,22 @@ impl ModuleSettingsStore {
         crate::persistence::save_json(&path, &stored)
     }
 
+    /// Removes one stored key while preserving the module's other settings.
+    pub fn remove(&self, id: &str, key: &str) -> io::Result<()> {
+        let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let path = self.file_of(id)?;
+        let mut stored: BTreeMap<String, String> = match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(text.trim_start_matches('\u{feff}'))
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if stored.remove(key).is_some() {
+            crate::persistence::save_json(&path, &stored)?;
+        }
+        Ok(())
+    }
+
     /// Deletes a module's persisted settings file.
     pub fn delete(&self, id: &str) -> io::Result<()> {
         let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());

@@ -19,12 +19,12 @@
 
 <p align="center">
   <a href="#交流群"><img alt="QQ群 1137780084" src="https://img.shields.io/badge/QQ%E7%BE%A4-1137780084-12b7f5?logo=qq&logoColor=white"></a>
-  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078d4">
+  <img alt="platform" src="docs/badges/platform.svg">
   <img alt="speed" src="docs/badges/speed.zh-CN.svg">
   <img alt="protocols" src="docs/badges/protocols.zh-CN.svg">
   <img alt="card" src="docs/badges/card.svg">
-  <img alt="license" src="https://img.shields.io/badge/license-GPL--2.0-blue">
-  <a href="#赞助"><img alt="赞助" src="https://img.shields.io/badge/%E8%B5%9E%E5%8A%A9-%E7%88%B1%E5%8F%91%E7%94%B5%20%7C%20Buy%20Me%20a%20Coffee-946ce6"></a>
+  <img alt="license" src="https://img.shields.io/badge/license-GPL--2.0-blue?logo=gnu&logoColor=white">
+  <a href="#赞助"><img alt="赞助" src="https://img.shields.io/badge/%E8%B5%9E%E5%8A%A9-%E7%88%B1%E5%8F%91%E7%94%B5%20%7C%20Buy%20Me%20a%20Coffee-946ce6?logo=githubsponsors&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -78,13 +78,13 @@
 - **Windows Fluent 质感 & 一体化侧栏交互**：原生支持 **Mica / Mica Alt / Acrylic** 磨砂与云母背景（尊重系统透明与高对比度设置），支持跟随系统 / 深色 / 浅色一键切换、卡片圆角实时调节与自定义主题包；首页与设置合二为一，侧栏展开时自动靠边避让任务栏，带非线性过渡动效，并提供雷达 / 列表 / 网格与「完全模仿访达」视图。
 - **富媒体系统通知**：接收图片直接出图、视频自动提取封面，B 站（含 `b23.tv`）与 YouTube 链接自动抓取标题与封面，在通知栏内即可一键接受、拒绝、打开或复制。
 
-> 当前稳定版为 **v3.4.2**。直接覆盖安装即可保留设置、账号、历史记录和插件。旧版 WPF 客户端仍可从 [v3.2.0](https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.0) 下载。
+> 当前稳定版为 **v3.5.0**。直接覆盖安装即可保留设置、账号、历史记录和插件。旧版 WPF 客户端仍可从 [v3.2.0](https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.0) 下载。
 
 ## [竞速榜](https://nekodrop.studiozhe.com/race/)
 
 在插件商店单独安装「竞速」，选择保存位置并生成 1 GB 文件。选择已启用的协议和传输方向，回主页跑一次。成绩先留在本机，可保存 PNG 或选择上传，调优配置单独勾选。
 
-## AI 助手 · MCP（[v3.4.2 稳定版](https://github.com/zheznanohana/nekodrop/releases/tag/v3.4.2)）
+## AI 助手 · MCP（[v3.5.0 稳定版](https://github.com/zheznanohana/nekodrop/releases/tag/v3.5.0)）
 
 新安装默认勾选 **AI 助手 (MCP)**，首次启动以只读模式开启。点击侧栏闪电图标，把配置提示词复制给客户端。可以直接问：“iPhone 搜不到电脑，帮我看看卡在哪一步？”
 
@@ -171,6 +171,7 @@
 | **Realtek** | `rtw89radio` | [RTL8922AE（`10EC:8922`，Wi-Fi 7）](docs/RTL8922AE.md) | 仅按需接管 | <img src="docs/badges/tier-gold.png" alt="Gold" height="24"><br><sub>实测 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE（`10EC:B852` / `B85B`） | 按需接管 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>单机实测，双向 32–40 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8822CE (`10EC:C822`) | 按需接管 | <img src="docs/badges/tier-silver.png" alt="Silver" height="24"><br><sub>单机已测双向，暂无聚合提速</sub> |
+| **Realtek** | `devourer` | RTL8821CE (`10EC:C821`) | 实验性，仅按需 | <img src="docs/badges/tier-bronze.png" alt="Bronze" height="24"><br><sub>firmware/RX/pcap 已验证；贡献者已实测与 Mac 双向 AirDrop（#565）</sub> |
 | **Realtek** | `devourer` | RTL8832CU（USB，`2357:0150`，C8852C die） | 仅按需（WinUSB 接管，期间不上网） | <img src="docs/badges/tier-gold.png" alt="Gold" height="24"><br><sub>双向实测，发送峰值约 7.6 MB/s、接收约 20 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8821CU（USB，`0BDA:C820`，Jaguar2 C8821C） | 仅按需（WinUSB 接管，5 GHz 40 MHz HT MCS7/40、2.4 GHz 20 MHz，期间不上网） | <img src="docs/badges/tier-bronze.png" alt="Bronze" height="24"><br><sub>🧪 实验性，本地适配（本仓库补丁）</sub> |
 | 其他 | — | 高通 Qualcomm、博通 Broadcom、Lunar Lake 上的 Intel BE211（`8086:A840`）、老款 Intel 9260 / 9560（8–9 代平台）、其他 USB 网卡 | — | <img src="docs/badges/tier-unsupported.png" alt="Unsupported" height="24"> |

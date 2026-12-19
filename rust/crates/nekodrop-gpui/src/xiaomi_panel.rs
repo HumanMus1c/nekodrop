@@ -60,7 +60,7 @@ impl Ui {
         } else if waiting {
             (L::t("mx.account.waiting"), TEAL)
         } else if self.live.is_none() {
-            ("演示模式：未连接收发引擎。".to_owned(), SUB)
+            (L::t("mx.account.demo"), SUB)
         } else {
             (L::t("acct.xiaomiOut"), SUB)
         };
@@ -89,11 +89,11 @@ impl Ui {
                     .child(state),
             );
         let (label, primary) = if signed {
-            ("退出登录", false)
+            (L::t("mx.account.signOut"), false)
         } else if waiting {
-            ("取消扫码", false)
+            (L::t("mx.account.cancelScan"), false)
         } else {
-            ("扫码登录", true)
+            (L::t("mx.account.scanSignIn"), true)
         };
         let now = p.clone();
         list = list
@@ -107,8 +107,8 @@ impl Ui {
                         confirm::open(
                             cx,
                             w,
-                            "退出小米账号？退出后手机端需要重新扫码。",
-                            "退出登录",
+                            L::t("mx.account.signOutAsk"),
+                            L::t("mx.account.signOut"),
                             |ui, cx| ui.xiaomi_sign_out(cx),
                         );
                     } else if matches!(phase, "waiting_scan" | "scanned") {
@@ -119,7 +119,7 @@ impl Ui {
                 },
             ))
             .child(click(
-                button(151., y + 148. + shift, 100., 30., "刷新状态", false),
+                button(151., y + 148. + shift, 100., 30., L::t("mx.account.refresh"), false),
                 8701,
                 cx,
                 |ui, _, cx| ui.xiaomi_status(cx),

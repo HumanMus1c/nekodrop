@@ -691,6 +691,12 @@ int main(int argc, char **argv) {
     CHECK(awdl::peer_channel(s149) == 149, "sequence naming 149 gives 149");
     uint8_t wifi44[16] = {149, 149, 0, 0, 0, 0, 44, 44, 149, 149, 0, 0, 0, 0, 44, 44};
     CHECK(awdl::peer_channel(wifi44) == 149, "44 only in Wi-Fi slots, 149 named: 149");
+    uint8_t mostly149[16] = {44, 0, 149, 0, 0, 149, 0, 0, 6, 0, 149, 0, 0, 149, 0, 0};
+    CHECK(awdl::peer_channel(mostly149) == 149, "mixed 44/149 sequence picks 149 when 149 has more AWDL slots (#590)");
+    uint8_t wifi149[16] = {149, 149, 149, 0, 0, 0, 149, 149, 6, 149, 149, 0, 0, 0, 149, 149};
+    CHECK(awdl::peer_channel(wifi149) == 149, "149 shared by AWDL and Wi-Fi slots still resolves to 149 (#590)");
+    uint8_t tied[16] = {44, 149, 0, 0, 0, 0, 0, 0, 44, 149, 0, 0, 0, 0, 0, 0};
+    CHECK(awdl::peer_channel(tied) == 44, "equal non-Wi-Fi slot counts keep 44 as tie-breaker");
 
     /* ADDBA request -> response round trip. */
     const uint8_t own[6] = {0x02, 1, 2, 3, 4, 5}, peer[6] = {0x66, 0x71, 0xa5, 0xbe, 0xeb, 0xb3};

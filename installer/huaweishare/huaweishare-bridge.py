@@ -31,7 +31,18 @@ for p in (str(PYDEPS), str(ROOT), str(SOURCES)):
 PRINT_LOCK = threading.Lock()
 PORT = 5684
 MULTICAST = '224.0.0.1'
-KINDS = {'phone': '手机', 'tablet': '平板', 'computer': '电脑'}
+def use_chinese():
+    lang = os.environ.get('NEKODROP_LANG')
+    if lang:
+        return lang.startswith('zh')
+    if sys.platform != 'win32':
+        return False
+    import ctypes
+    return ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x04
+
+
+KINDS = ({'phone': '手机', 'tablet': '平板', 'computer': '电脑'} if use_chinese()
+         else {'phone': 'phone', 'tablet': 'tablet', 'computer': 'computer'})
 
 
 def emit(event, **data):

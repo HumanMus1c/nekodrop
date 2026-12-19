@@ -131,7 +131,7 @@ impl Ui {
             };
             reserve(nearby::field(p,"name"),12.5,FontWeight::MEDIUM,limit.min(124.),38.);
             if nearby::field(&p["ask"],"id").is_empty() || p["ask"]["receiving"]==true {
-                reserve(nearby::peer_status(p),11.5,FontWeight::NORMAL,limit,56.);
+                reserve(&nearby::peer_status(p),11.5,FontWeight::NORMAL,limit,56.);
             }
         }
         labels
@@ -419,10 +419,10 @@ impl Ui {
             Vec::new()
         } else {
             vec![
-                json!({"id":"phone","name":"iPhone","deviceKind":"phone","state":if response==3{"sent"}else{""},"status":match response{2=>"已拒绝",3=>"已接收",_=>""},"ask":if response<2{json!({"id":"demo","wants":"想发送 3 张照片","receiving":response==1,"progress":0.6,"status":"接收中 60% · 46.2 MB/s"})}else{serde_json::Value::Null}}),
-                json!({"id":"mac","name":"MacBook Air","deviceKind":"laptop","busy":true,"progress":0.42,"status":"发送中 42% · 48.5 MB/s"}),
-                json!({"id":"pad","name":"iPad Pro","deviceKind":"tablet","state":"sent","status":"已发送"}),
-                json!({"id":"pro","name":"iPhone 15 Pro Max","state":"declined","status":"对方已拒绝"}),
+                json!({"id":"phone","name":"iPhone","deviceKind":"phone","state":if response==3{"sent"}else{""},"status":match response{2=>L::t("req.declined"),3=>L::t("req.received"),_=>String::new()},"ask":if response<2{json!({"id":"demo","wants":L::f("ask.wants",&[&L::f("what.photos",&[&3])]),"receiving":response==1,"progress":0.6,"status":format!("{} · 46.2 MB/s",L::f("req.receivingPct",&[&0.6]))})}else{serde_json::Value::Null}}),
+                json!({"id":"mac","name":"MacBook Air","deviceKind":"laptop","busy":true,"progress":0.42,"status":format!("{} · 48.5 MB/s",L::f("send.sending",&[&0.42]))}),
+                json!({"id":"pad","name":"iPad Pro","deviceKind":"tablet","state":"sent","status":L::t("send.sent")}),
+                json!({"id":"pro","name":"iPhone 15 Pro Max","state":"declined","status":L::t("send.declined")}),
             ]
         };
         motion::sync(&mut self.tracks, &self.state.devices)
@@ -871,9 +871,14 @@ impl Ui {
         let (mut root,top)=if !send && self.state.race["dir"].is_number(){
             let name=race::protocol_name(self.state.race["protocol"].as_str().unwrap_or(""));
             let caption=format!("竞速 · {name} · {}",if self.state.race["busy"].is_string(){"正在校验"}else if self.state.race["dir"]==0{"发送 1 GB"}else{"等待接收 1 GB"});
-            let banner=panel(12.,top,width-24.,40.,8.,TINT)
-                .child(txt(14.,20.,width-128.,caption.to_owned(),12.,TEAL))
+            let qr=self.state.race["protocol"]=="xiaomi" && self.state.race["dir"]==1 && !self.state.race["busy"].is_string();
+            let mut banner=panel(12.,top,width-24.,40.,8.,TINT)
+                .child(txt(14.,20.,width - if qr {234.} else {128.},caption.to_owned(),12.,TEAL))
                 .child(click(button(width-102.,6.,66.,28.,"取消",false),91901,cx,|s,_,_|s.dispatch(live::Action::Race(serde_json::json!({"op":"cancel"})))));
+            if qr {
+                banner=banner.child(click(button(width-210.,6.,100.,28.,"显示二维码",true),91902,cx,
+                    |ui,_,cx| crate::xiaomi_share::open(ui,cx)));
+            }
             (root.child(banner),top+44.)
         }else{(root,top)};
         let mut chips = div();
@@ -1003,7 +1008,7 @@ impl Ui {
             let mut top=top+send_extra;
             if banner{
                 let a=&self.state.default_dispatch;
-                let names=|key:&str|a[key].as_array().into_iter().flatten().filter_map(|n|n.as_str()).collect::<Vec<_>>().join("、");
+                let names=|key:&str|a[key].as_array().into_iter().flatten().filter_map(|n|n.as_str()).collect::<Vec<_>>().join(&L::t("what.join"));
                 let count=a["pendingCount"].as_u64().unwrap_or_default();
                 let sec=a["seconds"].as_u64().unwrap_or_default();
                 let sent=a["dispatchedCount"].as_u64().unwrap_or_default();

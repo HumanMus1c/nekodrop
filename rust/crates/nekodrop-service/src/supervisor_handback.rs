@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
 impl Supervisor {
-    /// Restarts the device after an unclean radio stop; true when the Windows
-    /// driver runs afterwards. `failed`: it did not start, so try a second time.
+    /// Restarts the device after an unclean radio stop or vendor Code 10; true when
+    /// the Windows driver runs afterwards. `failed`: it did not start, so try a second time.
     fn reset_card(&self, c: &CardInfo, failed: bool) -> bool {
         for _ in 0..if failed { 2 } else { 1 } {
-            self.log("restarting the Wi-Fi device after an unclean radio shutdown");
+            self.log(if failed {
+                "restarting the Wi-Fi device after the Windows driver failed to start"
+            } else {
+                "restarting the Wi-Fi device after an unclean radio shutdown"
+            });
             if self.hw.restart(c) && self.hw.vendor_running(c) {
                 return true;
             }
@@ -92,9 +96,10 @@ impl Supervisor {
                     self.log("returning Wi-Fi card to Windows");
                     if let Err(e) = self.hw.bind_vendor(&c, &cfg.vendor_inf) {
                         if !self.hw.bind_pending(&c) && e != "driver bind pending" {
-                            // A card that lost its state in sleep fails the vendor driver's
-                            // first start with Code 10; a device restart resets it (#474).
-                            if !reset || !self.reset_card(&c, true) {
+                            // A card that lost its state (sleep #474, or MT7922 after failed
+                            // firmware start #598) can fail the vendor driver's first start
+                            // with Code 10; restart the device even after a clean stop.
+                            if !self.reset_card(&c, true) {
                                 return Err(e);
                             }
                             self.log("the Windows driver started after a device restart");
@@ -110,6 +115,13 @@ impl Supervisor {
                         }
                     } else if reset {
                         self.reset_card(&c, false);
+                    } else if !self.hw.vendor_running(&c) {
+                        // SetupAPI UpdateDriverForPlugAndPlayDevices can return success
+                        // while the vendor driver fails to start with Code 10 (#598).
+                        if !self.reset_card(&c, true) {
+                            return Err("the Windows Wi-Fi driver failed to start (Code 10)".into());
+                        }
+                        self.log("the Windows driver started after a device restart");
                     }
                 } else if reset {
                     self.reset_card(&c, false);

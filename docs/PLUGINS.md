@@ -275,6 +275,14 @@ with `input`, whichever button was pressed. Keep reading stdin meanwhile. Errors
 
 The window does not take the keyboard, and it closes when the module stops.
 
+### Native sidebar apps (3.4.4+)
+
+All API 3 workers granted ui-bar can call set_page with a nekopage/1 document.
+The host supplies the sidebar entry and widgets; the worker owns navigation, commands and data.
+Read the [schema, lifecycle and runnable Rust example](https://github.com/zheznanohana/nekodrop-store/blob/main/DEVELOPERS.md).
+Use PluginContext::set_page for a non-blocking update. Page events arrive through on_host_event.
+Passing a null page unmounts it.
+
 ### Interactive bar and menus
 
 Needs `"api": 3` with `ui-bar` and/or `ui-menu` (optional permissions the user can turn off in **Settings → Plugins**). nekodrop draws every element in the user's theme and clears them automatically when the module stops.

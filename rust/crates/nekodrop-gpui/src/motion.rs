@@ -613,10 +613,10 @@ impl Slide {
         if t >= 1. {
             self.to
         } else {
-            self.from + (self.to - self.from) * super::placement::bezier(t, (0.24, 0.64, 0.25, 1.))
+            self.from + (self.to - self.from) * super::placement::bezier(t, (0.16, 1., 0.3, 1.))
         }
     }
-    fn sample(&mut self, now: Instant, to: f32, still: bool) -> f32 {
+    fn sample(&mut self, now: Instant, to: f32, duration: f32, still: bool) -> f32 {
         if still {
             self.from = to;
             self.to = to;
@@ -625,6 +625,7 @@ impl Slide {
         if self.to != to {
             self.from = self.at(now);
             self.to = to;
+            self.duration = duration;
             self.start = now;
         }
         self.at(now)
@@ -658,12 +659,50 @@ pub fn glide_to(
     });
     let state = state.read(cx);
     let mut slide = state.get();
-    let pos = slide.sample(now, to, still);
+    let pos = slide.sample(now, to, duration, still);
     state.set(slide);
     if pos != to {
         w.request_animation_frame()
     }
     pos
+}
+/// Surface and content opacities for an expanding popup menu at normalized
+/// progress `p` in `0..=1`. The surface reaches full opacity first so a
+/// translucent panel never lets its drop shadow bleed through the interior.
+pub fn popup_alphas(p: f32) -> (f32, f32) {
+    let p = p.clamp(0., 1.);
+    let s = (p / 0.55).min(1.);
+    let surface = s * s * (3. - 2. * s);
+    let c = ((p - 0.08) / 0.92).clamp(0., 1.);
+    let content = c * c * (3. - 2. * c);
+    (surface, content)
+}
+/// Elevation shadows synchronized with a popup's progress `p` in `0..=1`.
+/// Stays completely invisible while the surface is still becoming opaque
+/// (`p <= 0.18`), then blooms softly outward to avoid the 1-frame dark shadow
+/// flash GPUI produces when `.shadow_lg()` is paired with `.opacity()`.
+pub fn popup_shadow(p: f32) -> Vec<gpui::BoxShadow> {
+    let t = ((p.clamp(0., 1.) - 0.18) / 0.82).clamp(0., 1.);
+    if t <= 0.001 {
+        return Vec::new();
+    }
+    let k = t * t;
+    let dark = super::skin::style().dark;
+    let (key_a, amb_a) = if dark { (0.28, 0.14) } else { (0.11, 0.05) };
+    vec![
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., key_a * k),
+            offset: gpui::point(gpui::px(0.), gpui::px(2. + 6. * k)),
+            blur_radius: gpui::px(8. + 12. * k),
+            spread_radius: gpui::px(0.),
+        },
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., amb_a * k),
+            offset: gpui::point(gpui::px(0.), gpui::px(1. + k)),
+            blur_radius: gpui::px(2. + 4. * k),
+            spread_radius: gpui::px(0.),
+        },
+    ]
 }
 #[test]
 fn indicator_retarget_and_reduced_motion() {
@@ -675,13 +714,26 @@ fn indicator_retarget_and_reduced_motion() {
         to: 0.,
         start: now,
     };
-    assert_eq!(s.sample(now, 112., false), 0.);
+    assert_eq!(s.sample(now, 112., 0.18, false), 0.);
     let mid = s.at(ms(65));
     assert!(mid > 0. && mid < 112.);
-    assert_eq!(s.sample(ms(65), 56., false), mid);
-    assert_eq!(s.sample(ms(245), 56., false), 56.);
-    assert_eq!(s.sample(ms(250), 0., true), 0.);
+    assert_eq!(s.sample(ms(65), 56., 0.18, false), mid);
+    assert_eq!(s.sample(ms(245), 56., 0.18, false), 56.);
+    assert_eq!(s.sample(ms(250), 0., 0.18, true), 0.);
     assert_eq!(s.at(ms(260)), 0.);
+}
+#[test]
+fn popup_shadow_waits_for_surface_before_blooming() {
+    assert!(popup_shadow(0.0).is_empty());
+    assert!(popup_shadow(0.18).is_empty());
+    let mid = popup_shadow(0.6);
+    let full = popup_shadow(1.0);
+    assert_eq!(mid.len(), 2);
+    assert_eq!(full.len(), 2);
+    assert!(mid[0].color.a > 0. && mid[0].color.a < full[0].color.a);
+    let (s_early, c_early) = popup_alphas(0.3);
+    assert!(s_early > c_early && s_early > 0.5);
+    assert_eq!(popup_alphas(1.0), (1., 1.));
 }
 
 /// This smoke test only renders the in-memory demo: no radio, files or shell

@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
-pub(super) const WORKER: &str = "plugin:io.github.zheznanohana.race";
+pub(crate) const WORKER: &str = "plugin:io.github.zheznanohana.race";
 type Tx = mpsc::UnboundedSender<Value>;
 type Result<T = ()> = std::result::Result<T, String>;
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -65,6 +65,17 @@ fn label(s: &Snapshot) -> String {
         .take(64)
         .collect()
 }
+// QR ShareMe is a phone-to-PC receiver. The account-based Lyra engine is duplex.
+pub(crate) fn can_arm(protocol: &str, dir: &Value) -> bool {
+    tuning::PROTOCOLS.contains(&protocol)
+        && (dir.as_u64() == Some(1) || (dir.as_u64() == Some(0) && protocol != "xiaomi"))
+}
+pub(crate) fn measured_mode(wifi: &Value) -> Value {
+    match text(wifi, "effectiveMode") {
+        "concurrent" | "ondemand" => wifi["effectiveMode"].clone(),
+        _ => Value::Null,
+    }
+}
 fn tune(s: &Snapshot) -> Value {
     tuning::export(s.mcp.buffers.clone(), &s.wifi)
 }
@@ -97,6 +108,11 @@ impl Bridge {
     pub fn active(&self) -> bool {
         self.pending["run"].is_string()
     }
+    pub fn mode_changed(&self, s: &Snapshot) -> bool {
+        self.active()
+            && self.pending["mode"].is_string()
+            && (self.pending["mode"] != measured_mode(&s.wifi) || s.wifi["modeChanging"] == true)
+    }
     fn clear(&mut self, d: &Desktop, s: &mut Snapshot) {
         if s.race["dir"] == 0 {
             d.staged.lock().unwrap().retain(|p| p != path(s))
@@ -119,6 +135,7 @@ impl Bridge {
     }
     pub fn stop(&mut self, d: &Desktop, s: &mut Snapshot) {
         self.clear(d, s);
+        s.apps.remove(WORKER);
         s.race = Value::Null;
         self.poster = None;
     }
@@ -203,6 +220,15 @@ impl Bridge {
                 if !s.race["protocol"].is_string() {
                     return Err("先到设置启用传输协议".into());
                 }
+                if !can_arm(text(&s.race, "protocol"), &m["dir"]) {
+                    return Err(
+                        "该协议不支持此方向。小米扫码仅支持接收，发送请选小米 Lyra。".into(),
+                    );
+                }
+                if s.wifi["modeChanging"] == true {
+                    return Err("正在切换网络模式，请稍后再试".into());
+                }
+                m["mode"] = measured_mode(&s.wifi);
                 m["protocol"] = s.race["protocol"].clone();
                 m["card"] = json!(label(s));
                 if path(s).is_empty() {
@@ -221,6 +247,11 @@ impl Bridge {
             }
             "verified" => {
                 let next = m["next"].clone();
+                if next["mode"].is_string()
+                    && (next["mode"] != measured_mode(&s.wifi) || s.wifi["modeChanging"] == true)
+                {
+                    return Err("网络模式发生变化，请重跑".into());
+                }
                 if self.profile != tune(s)
                     || next["card"] != label(s)
                     || next["protocol"] != s.race["protocol"]
@@ -237,10 +268,6 @@ impl Bridge {
                 self.clear(d, s);
                 post(d, json!({"op":op}))?;
             }
-            "local" => {
-                s.race["result"] = json!(false);
-                s.race["preview"] = Value::Null;
-            }
             "preview" => {
                 s.race["preview"] = Value::Null;
                 if m["share"] == true && m["run"] == s.race["view"]["record"]["proof"]["run"] {
@@ -252,14 +279,13 @@ impl Bridge {
                     s.race["preview"] = profile;
                 }
             }
-            "history" => s.race["result"] = json!(true),
-            "submit" | "withdraw" | "remove" | "poster" => {
+            "submit" | "share" | "withdraw" | "remove" | "poster" => {
                 let run = text(&s.race["view"]["record"]["proof"], "run");
                 if m["run"] != run {
                     return Err("成绩已切换".into());
                 }
                 let mut args = json!({"op":op,"run":run});
-                if op == "submit" && m["share"] == true {
+                if op == "share" || op == "submit" && m["share"] == true {
                     let profile = load(&snapshot(d, run)?);
                     if !profile.is_object() || profile != s.race["preview"] {
                         return Err("配置发生变化，请重新确认".into());
@@ -272,7 +298,7 @@ impl Bridge {
                 post(d, args)?;
                 s.race["busy"] = json!("处理中…");
             }
-            "login" | "older" | "newer" => {
+            "login" => {
                 post(d, json!({"op":op}))?;
                 s.race["busy"] = json!("处理中…");
             }
@@ -314,6 +340,15 @@ impl Bridge {
         if s.race.is_null() {
             return Ok(());
         }
+        let legacy = json!({"schema":"nekopage/1","route":"upgrade","icon":"speed","sections":[
+          {"rows":[{"title":"更新竞速插件","hint":"从商店安装新版即可使用插件页面，已有成绩会保留。",
+            "buttons":[{"id":"store","native":"store","label":"打开商店"}]}]}]});
+        s.apps.mount(
+            WORKER,
+            &L::t("set.tab.race"),
+            v.get("page").unwrap_or(&legacy),
+            true,
+        )?;
         s.race["preview"] = Value::Null;
         s.race["view"] = v.clone();
         s.race["busy"] = Value::Null;
@@ -323,17 +358,19 @@ impl Bridge {
         match ev {
             "armed" => {
                 let a = &v["active"];
+                self.pending = a.clone();
                 if self.profile != tune(s)
                     || a["hash"] != s.race["file"]["hash"]
                     || a["protocol"] != s.race["protocol"]
                     || a["card"] != label(s)
-                    || !matches!(a["dir"].as_u64(), Some(0 | 1))
+                    || !can_arm(text(a, "protocol"), &a["dir"])
+                    || a["mode"].is_string() && a["mode"] != measured_mode(&s.wifi)
+                    || s.wifi["modeChanging"] == true
                 {
                     return Err("本轮已取消".into());
                 }
                 snapshot(d, text(a, "run"))?;
                 self.protocol = text(a, "protocol").into();
-                self.pending = a.clone();
                 s.race["dir"] = a["dir"].clone();
                 if a["dir"] == 0 {
                     let mut files = d.staged.lock().unwrap();
@@ -343,17 +380,14 @@ impl Bridge {
                     files.push(path(s).into());
                 }
                 s.race["page"] = json!("home");
-                s.race["result"] = json!(false);
                 self.log(d, s, "armed", 0);
             }
             "finish" => {
                 self.clear(d, s);
                 s.race["page"] = json!("race");
-                s.race["result"] = json!(true);
             }
             "logout" => {
                 self.clear(d, s);
-                s.race["result"] = json!(false);
             }
             "error" => {
                 self.clear(d, s);
@@ -383,11 +417,12 @@ impl Bridge {
     fn log(&mut self, d: &Desktop, s: &Snapshot, event: &str, us: u64) {
         self.seq += 1;
         let line = format!(
-            "[RACE] run={} player={} dir={} protocol={} transfer={} seq={} event={} bytes={} elapsed_us={} prev={}\n",
+            "[RACE] run={} player={} dir={} protocol={} mode={} transfer={} seq={} event={} bytes={} elapsed_us={} prev={}\n",
             text(&self.pending, "run"),
             text(&s.race["view"], "player"),
             self.pending["dir"],
             self.protocol,
+            text(&self.pending, "mode"),
             hash(&self.transfer),
             self.seq,
             event,
@@ -547,6 +582,23 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[::core::prelude::v1::test]
+    fn qr_receive_only_and_actual_mode() {
+        assert!(!can_arm("xiaomi", &json!(0)));
+        assert!(can_arm("xiaomi", &json!(1)));
+        for dir in [0, 1] {
+            assert!(can_arm("xiaomi-lyra", &json!(dir)));
+        }
+        let mut s = Snapshot::default();
+        s.wifi = json!({"mode":"concurrent","effectiveMode":"ondemand"});
+        assert_eq!(measured_mode(&s.wifi), "ondemand");
+        assert!(measured_mode(&json!({"mode":"concurrent"})).is_null());
+        let mut b = Bridge::default();
+        b.pending = json!({"run":"test","mode":"ondemand"});
+        assert!(!b.mode_changed(&s));
+        s.wifi["effectiveMode"] = json!("concurrent");
+        assert!(b.mode_changed(&s));
+    }
     #[tokio::test]
     async fn race_only_tracks_the_selected_protocol_and_first_matching_transfer() {
         let tmp = tempfile::tempdir().unwrap();

@@ -80,7 +80,7 @@ $WifiChips = @{
   '10EC:892B' = @('supported-rtw89', 'Realtek RTL8922AE-VS')
   '10EC:C822' = @('supported-rtl', 'Realtek RTL8822CE (experimental)')
   '10EC:B822' = @('rtl', 'Realtek RTL8822BE')
-  '10EC:C821' = @('rtl', 'Realtek RTL8821CE')
+  '10EC:C821' = @('supported-rtl', 'Realtek RTL8821CE (experimental)')
   '10EC:D723' = @('rtl', 'Realtek RTL8723DE')
   '10EC:B723' = @('rtl', 'Realtek RTL8723BE')
   # MediaTek, also sold as AMD RZ6xx/RZ7xx (Linux mt76).
@@ -128,7 +128,7 @@ $WifiKinds = @{
   'supported-mtk' = @('supported by nekodrop (5 GHz Wi-Fi beside AirDrop, or on-demand; built-in MediaTek backend)', 'Joins 5 GHz Wi-Fi beside AirDrop, or runs on demand while Windows keeps Wi-Fi.')
   'supported-mt7925' = @('supported by nekodrop (5 GHz Wi-Fi beside AirDrop, or on-demand; built-in MediaTek MT7925 backend)', 'Joins 5 GHz Wi-Fi beside AirDrop, or runs on demand while Windows keeps Wi-Fi.')
   'supported-mt7927' = @('supported by nekodrop (experimental, on-demand AirDrop; built-in MediaTek MT7927 backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers. Please post a diagnostic report in an issue whether it works or not.')
-  'supported-rtl' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8852BE/RTL8852CE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
+  'supported-rtl' = @('supported by nekodrop (on-demand AirDrop, built-in Realtek devourer backend: RTL8821CE/RTL8822CE/RTL8852BE/RTL8852CE)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
   'supported-rtw89' = @('supported by nekodrop (on-demand AirDrop, built-in RTL8922AE backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the card only during AirDrop transfers.')
   'supported-rtl-usb' = @('supported by nekodrop (on-demand AirDrop, USB WinUSB backend)', 'Windows keeps Wi-Fi normally; nekodrop takes the adapter only during AirDrop transfers.')
   'intel-fw'      = @('not supported: its firmware is not shipped upstream', 'nekodrop runs the Intel cards whose firmware ForbiddenItlwm ships (API 68); this one has none there.')
@@ -300,7 +300,7 @@ function Get-DiscoverySummary($attemptLines, $engineLines, [bool]$noClientLog = 
   $rows += "| Fast passive-channel unlock (experimental) | - | $(if ($fast) { 'on' } else { 'off' }) |"
   # 0.1.25+ logs each first once; older radios only have the 5 s rx counters.
   $awdl = & $first 'discovery: first AWDL action frame'
-  if (-not $awdl) { $awdl = $lines | Where-Object { $_ -match 'rx: \d+ frames, [1-9]\d* AWDL action frames' } | Select-Object -First 1 }
+  if (-not $awdl) { $awdl = $lines | Where-Object { $_ -match 'rx: \d+ frames, [1-9]\d* (?:AWDL action frames|awdl\b)' } | Select-Object -First 1 }
   $rows += & $row 'First AWDL frame heard' $awdl
   $mif = & $first 'discovery: first AWDL MIF'
   if (-not $mif) { $mif = $lines | Where-Object { $_ -match 'PSF, [1-9]\d* MIF' } | Select-Object -First 1 }
@@ -543,6 +543,8 @@ if ($SelfTest) {
     @('pci\ven_10ec&dev_c852&subsys_c85210ec', 'supported-rtl', 'Realtek RTL8852CE'),
     @('PCI\VEN_10EC&DEV_8922&SUBSYS_892210EC&REV_01\4&1', 'supported-rtw89', 'Realtek RTL8922AE'),
     @('pci\ven_10ec&dev_8922&subsys_892210ec', 'supported-rtw89', 'Realtek RTL8922AE'),
+    @('PCI\VEN_10EC&DEV_C821&SUBSYS_C02417AA&REV_00\00E04CFFFEC8210100', 'supported-rtl', 'Realtek RTL8821CE (experimental)'),
+    @('pci\ven_10ec&dev_c821&subsys_c02417aa', 'supported-rtl', 'Realtek RTL8821CE (experimental)'),
     @('PCI\VEN_10EC&DEV_B852&SUBSYS_B85217AA\4&1', 'supported-rtl', 'Realtek RTL8852BE'),
     @('PCI\VEN_10EC&DEV_B85B&SUBSYS_B85B17AA\4&1', 'supported-rtl', 'Realtek RTL8852BE'),
     @('PCI\VEN_10EC&DEV_8852&SUBSYS_885210EC\4&1', 'rtl', 'Realtek RTL8852AE'),
@@ -610,6 +612,9 @@ if ($SelfTest) {
   if ((Classify-WifiCard 'PCI\VEN_10EC&DEV_C852').Family -ne 'Realtek RTL8852CE') { $fail += 'Family alias mismatch' }
   $rtlCard = Classify-WifiCard 'PCI\VEN_10EC&DEV_C852&SUBSYS_C85210EC&REV_00\4&1&0&00E8'
   if ($rtlCard.Status -notmatch 'on-demand' -or $rtlCard.Status -notmatch 'RTL8852CE') { $fail += "10EC:C852 status missing on-demand/RTL8852CE: $($rtlCard.Status)" }
+  $rtl8821Card = Classify-WifiCard 'PCI\VEN_10EC&DEV_C821&SUBSYS_C02417AA&REV_00\00E04CFFFEC8210100'
+  if ($rtl8821Card.Status -notmatch 'on-demand' -or $rtl8821Card.Status -notmatch 'RTL8821CE') { $fail += "10EC:C821 status missing on-demand/RTL8821CE: $($rtl8821Card.Status)" }
+  if (Test-KnownWifiId 'PCI\VEN_10EC&DEV_C8210&SUBSYS_C02417AA') { $fail += '5-digit DEV_C8210 matched as a known Wi-Fi ID' }
   $rtw89Card = Classify-WifiCard 'PCI\VEN_10EC&DEV_8922&SUBSYS_892210EC&REV_01\4&1'
   if ($rtw89Card.Status -notmatch 'on-demand' -or $rtw89Card.Status -notmatch 'RTL8922AE') { $fail += "10EC:8922 status missing on-demand/RTL8922AE: $($rtw89Card.Status)" }
   foreach ($d in $SupportedIntelIds) {
@@ -660,6 +665,18 @@ if ($SelfTest) {
                     '| Channel active (firmware country) | +20 s |', '| Frames held on the passive channel | - | up to 22 |',
                     '| First frame addressed to us | +30 s |', '| AirDrop engine: first device listed | +60 s | after 2 "does not answer yet" timeouts |') {
     if (-not $d11.Contains($want)) { $fail += "discovery timing (#11 log): missing $want" }
+  }
+  # MediaTek reports compact counters, not Intel's PSF/MIF breakdown (#576).
+  $mtk = @(
+    '2026-12-18 16:30:03 radio: 16:30:03.383 mtkradio: regproxy opened',
+    '2026-12-18 16:30:10 radio: 16:30:10.283 mtkradio: ready on channel 149, waiting for a client',
+    '2026-12-18 16:30:11 radio: 16:30:11.000 mtkradio: rx: 42 frames, 0 awdl, 0 addressed to us',
+    '2026-12-18 16:30:15 radio: 16:30:15.000 mtkradio: rx: 812 frames, 306 awdl, 0 addressed to us'
+  )
+  $mtkTimeline = (Get-DiscoverySummary $mtk @() $true) -join [Environment]::NewLine
+  if (-not $mtkTimeline.Contains('| First AWDL frame heard | +12 s |') -or
+      -not $mtkTimeline.Contains('| First MIF (awdld takes the peer as valid) | - | not in the log |')) {
+    $fail += 'MediaTek discovery timeline (#576)'
   }
   $svcOld = @(
     '2026-11-21 11:00:00 starting: boot (concurrent mode)',
@@ -1289,7 +1306,7 @@ $lastAwdl = -1
 $timeline = foreach ($line in ($serviceLog | Select-Object -Last 4000)) {
   # Also what unlocks a passive channel and the first steps of discovery (#11).
   if ($line -match 'ready on channel|event: peer-channel|event: peer-country|event: channel|moving there|stayed passive|starting:|stopping:|Wi-Fi: joining|event: wifi |gateway|transmitting allowed here|regulatory: firmware notice|is passive: |fast discovery scan done|discovery: first |experimental fast passive-channel unlock') { $line }
-  elseif ($line -match 'rx: \d+ frames, (\d+) AWDL action frames') {
+  elseif ($line -match 'rx: \d+ frames, (\d+) (?:AWDL action frames|awdl\b)') {
     $n = [int]$Matches[1]
     if (($lastAwdl -le 0 -and $n -gt 0) -or ($n -lt $lastAwdl)) { $line }
     $lastAwdl = $n

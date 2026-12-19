@@ -42,8 +42,11 @@ impl Ui {
                                     Some("race")=>Some(true),Some("home")=>Some(false),_=>None,
                                 };
                             }
-                            if ui.state.race["view"]!=state.race["view"] || state.race["result"]!=true{
-                                ui.race_share.clear();
+                            if ui.page==Settings && ui.tab>=apps::FIRST &&
+                                ui.state.apps.page(ui.tab).map(|p|(&p.owner,&p.doc["route"]))!=state.apps.page(ui.tab).map(|p|(&p.owner,&p.doc["route"])){
+                                ui.scroll=ScrollHandle::new();
+                                ui.glide=Default::default();
+                                ui.thumb_drag=None;
                             }
                             ui.apply(state);
                             if let (Some([a, b]), Some([info, agent])) =

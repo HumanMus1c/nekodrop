@@ -1,6 +1,6 @@
 {
   "productName": "NekoDrop",
-  "version": "3.4.2",
+  "version": "3.5.4",
   "identifier": "com.nekodrop.desktop",
   "build": { "frontendDist": "../../../ui/dist", "beforeBuildCommand": "npm --prefix ../../../ui run build" },
   "app": {

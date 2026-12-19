@@ -196,7 +196,7 @@ struct Ui {
     prefs: identity::Profile,
     nav:navigation::Nav,
     race_nav:Option<bool>,
-    race_share:String,
+    app_fields: apps::Drafts,
     still: bool,
     options: Vec<bool>,
 
@@ -248,7 +248,7 @@ impl Ui {
             panel: Default::default(),
             prefs: Default::default(),
             nav:Default::default(),
-            race_nav:None,race_share:String::new(),
+            race_nav:None,app_fields:Default::default(),
             still: has("--snapshot") || !motion::enabled(),
             options: if demo { vec![true; 14] } else { vec![] },
             page: if has("--history") {
@@ -329,42 +329,46 @@ impl Ui {
             for (peer, name, detail, sent, failed, link) in [
                 (
                     "iPhone",
-                    "IMG_0042.jpg",
-                    "来自 iPhone · Live Photo · 3.3 MB · 14:37",
+                    "IMG_0042.jpg".to_string(),
+                    format!("{} · Live Photo · 3.3 MB · 14:37", L::f("hist.from", &[&"iPhone"])),
                     false,
                     false,
                     false,
                 ),
                 (
                     "iPhone",
-                    "b23.tv/BV1xx411c7mD",
-                    "来自 iPhone · 14:37",
+                    "b23.tv/BV1xx411c7mD".to_string(),
+                    format!("{} · 14:37", L::f("hist.from", &[&"iPhone"])),
                     false,
                     false,
                     true,
                 ),
                 (
                     "MacBook Air",
-                    "1 个视频",
-                    "来自 MacBook Air · 14:37 · 传输未完成",
+                    L::f("what.videos", &[&1]),
+                    format!(
+                        "{} · 14:37 · {}",
+                        L::f("hist.from", &[&"MacBook Air"]),
+                        L::t("main.incomplete")
+                    ),
                     false,
                     true,
                     false,
                 ),
                 (
                     "iPad Pro",
-                    "Plan.pdf",
-                    "发送到 iPad Pro · 1.2 MB · 14:37",
+                    "Plan.pdf".to_string(),
+                    format!("{} · 1.2 MB · 14:37", L::f("hist.to", &[&"iPad Pro"])),
                     true,
                     false,
                     false,
                 ),
             ] {
                 ui.records.push(Record {
-                    id: name.into(),
+                    id: name.clone(),
                     peer: peer.into(),
-                    name: name.into(),
-                    detail: detail.into(),
+                    name,
+                    detail,
                     sent,
                     failed,
                     link,
@@ -494,10 +498,10 @@ impl Ui {
                     if settings.is_some(){child.nav.from_settings(target,scale,edge,child.demo)}
                     placement::show_main(win,cx);
                 }
-                win.set_window_title(if child.demo {
-                    "NekoDrop GPUI · 演示预览"
+                win.set_window_title(&if child.demo {
+                    L::t("demo.windowTitle")
                 } else {
-                    "NekoDrop GPUI"
+                    "NekoDrop GPUI".to_owned()
                 });
                 #[cfg(test)]
                 if let Ok(title)=std::env::var("NEKODROP_QA_TITLE"){win.set_window_title(&title);}
@@ -577,7 +581,7 @@ impl Render for Ui {
                 0.6 + 0.4 * ((self.start.elapsed().as_secs_f32() - 0.25) / 2.75).clamp(0., 1.);
             self.state.devices[0]["ask"]["progress"] = serde_json::json!(pct);
             self.state.devices[0]["ask"]["status"] =
-                serde_json::json!(format!("接收中 {:.0}% · 46.2 MB/s", pct * 100.));
+                serde_json::json!(format!("{} · 46.2 MB/s", L::f("req.receivingPct", &[&pct])));
             motion::sync(&mut self.tracks, &self.state.devices);
         }
         let size = w.viewport_size();
@@ -720,10 +724,12 @@ fn main() {
             Ok(SingleInstanceOutcome::Primary(g)) => guard = Some(g),
             Ok(SingleInstanceOutcome::ForwardedToExisting) => return,
             Err(e) => {
-                rfd::MessageDialog::new()
-                    .set_title("NekoDrop")
-                    .set_description(format!("无法启动收发，请先退出正在运行的客户端。{e}"))
-                    .show();
+                if !background {
+                    rfd::MessageDialog::new()
+                        .set_title("NekoDrop")
+                        .set_description(L::f("err.singleInstance", &[&e]))
+                        .show();
+                }
                 return;
             }
         }
@@ -742,7 +748,15 @@ fn main() {
         }
         engine = Some((l, thread))
     }
+    if !ui.demo {
+        ui.state = live::startup_appearance();
+    }
     Application::new().run(move |cx| {
+        // Activate the saved palette on the UI thread before creating any
+        // windows. The live snapshot will keep it in sync after startup.
+        if !ui.demo {
+            skin::activate(&ui.state);
+        }
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -754,7 +768,14 @@ fn main() {
             ui.state.error = e
         }
         if !background || cx.windows().is_empty() {
-            if ui.demo && args.iter().any(|a|a=="--mcp-page"){if args.iter().any(|a|a=="--mcp-active"){ui.state.mcp.enabled=true;ui.state.mcp.write=true;}ui.open_tab(Settings,Some(8),cx)}else{ui.open(ui.page, cx);}
+            let preview=ui.demo && args.windows(2).find(|a|a[0]=="--app-page").is_some_and(|a|{
+                let path=std::path::Path::new(&a[1]);
+                if !path.metadata().is_ok_and(|m|m.is_file()&&m.len()<=65536){return false}
+                let Some(page)=std::fs::read(path).ok().and_then(|b|serde_json::from_slice::<serde_json::Value>(&b).ok())else{return false};
+                ui.state.apps.mount("plugin:preview","Preview",&page,false).is_ok()
+            });
+            if preview{ui.open_tab(Settings,Some(apps::FIRST),cx)}
+            else if ui.demo && args.iter().any(|a|a=="--mcp-page"){if args.iter().any(|a|a=="--mcp-active"){ui.state.mcp.enabled=true;ui.state.mcp.write=true;}ui.open_tab(Settings,Some(8),cx)}else{ui.open(ui.page, cx);}
             cx.activate(true);
         }
     });
@@ -772,6 +793,7 @@ mod finder;
 mod input;
 mod live;
 mod mcp;
+mod apps;
 mod race;
 mod motion;
 mod nearby;

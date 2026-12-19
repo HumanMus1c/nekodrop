@@ -79,6 +79,19 @@ struct Peer {
 }
 
 impl Peer {
+    fn invalidate(&mut self, now: Instant) -> bool {
+        let visible = self.name.take().is_some();
+        self.model = None;
+        self.target_id = format!("airdrop:{}", uuid::Uuid::new_v4());
+        self.certificate = None;
+        self.superseded = false;
+        self.probing = false;
+        self.shy = false;
+        self.fail_count = 0;
+        self.next_probe = now;
+        visible
+    }
+
     fn refresh(&mut self, address: Ipv6Addr, port: u16, heard: Instant) -> bool {
         let changed = (self.address, self.port) != (address, port);
         let returned = self.superseded && heard > self.heard;
@@ -87,18 +100,9 @@ impl Peer {
             return false;
         }
         // Invalidate the old handle before probing, even if the old probe is in flight.
-        let visible = self.name.take().is_some();
         self.address = address;
         self.port = port;
-        self.model = None;
-        self.target_id = format!("airdrop:{}", uuid::Uuid::new_v4());
-        self.certificate = None;
-        self.superseded = false;
-        self.probing = false;
-        self.shy = false;
-        self.fail_count = 0;
-        self.next_probe = heard;
-        visible
+        self.invalidate(heard)
     }
 }
 
@@ -314,6 +318,25 @@ impl Looking {
 
     pub fn release_hold(&self, key: &str) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).hold_until.remove(key);
+    }
+
+    /// Evicts a peer's cached certificate when `/Ask` saw a different leaf cert
+    /// than `/Discover` (#546), so `reconcile` immediately re-probes the address.
+    pub fn invalidate_certificate(&self, key: &str, stale: &CertificateDer<'_>) -> bool {
+        let gone = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(p) = g.peers.get_mut(key) else {
+                return false;
+            };
+            if p.certificate.as_ref() != Some(stale) {
+                return false;
+            }
+            p.invalidate(Instant::now())
+        };
+        if gone {
+            self.events.say("peer_gone", serde_json::json!({"id": key}));
+        }
+        gone
     }
 
     pub fn repulse_beacon(&self, reason: Option<&str>) -> bool {
@@ -543,7 +566,11 @@ async fn run_looking(
     let own = netif::link_local_address(scope);
     inner.lock().unwrap_or_else(|e| e.into_inner()).own = own;
     let Some(mut browser) = crate::mdns::open_when_ready(&mut stop_rx, || {
-        Browser::new(SERVICE_TYPE, scope, own)
+        let cur_own = netif::link_local_address(scope).or(own);
+        if cur_own != own {
+            inner.lock().unwrap_or_else(|e| e.into_inner()).own = cur_own;
+        }
+        Browser::new(SERVICE_TYPE, scope, cur_own)
     }).await else { return };
 
     let beacon = tokio::task::block_in_place(|| Arc::new(Beacon::acquire(true)));
@@ -888,7 +915,7 @@ impl Sending {
                 }
             },
         };
-        let total = if valid_urls.is_some() { 0 } else { sender::archive_bytes(&files) };
+        let total = sender::payload_bytes(&files);
         let upload_state = self.looking.lock().await.inner.clone();
         let pk_cb = peer_key.clone();
         let watch = SendWatch::new(
@@ -1004,6 +1031,7 @@ async fn run_send(
                 break;
             }
             Err(DeliverError::ReceiverChanged) => {
+                looking.lock().await.invalidate_certificate(&peer_key, &watch.receiver);
                 watch.state("failed", None, Some("receiver_changed"), None);
                 break;
             }
@@ -1361,6 +1389,27 @@ mod tests {
         inner.hold_until.insert("a".into(), later + Duration::from_secs(5));
         assert!(!inner.may_wake_again(later));
         assert!(inner.may_wake_again(later + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn receiver_changed_invalidates_matching_cached_certificate_for_reprobe() {
+        let mut g = Inner::new();
+        let events = Events::stdout();
+        g.peers.insert("a".into(), peer());
+        g.publish("a", identity(1), &events);
+        let stale = identity(1).certificate;
+        let other = identity(2).certificate;
+        let old_target = g.peers["a"].target_id.clone();
+
+        // Mismatched cert does not evict a peer that already refreshed.
+        assert_eq!(g.peers["a"].certificate.as_ref(), Some(&stale));
+        assert_ne!(g.peers["a"].certificate.as_ref(), Some(&other));
+
+        let p = g.peers.get_mut("a").unwrap();
+        assert!(p.invalidate(Instant::now()));
+        assert!(p.name.is_none() && p.certificate.is_none() && !p.probing);
+        assert_ne!(p.target_id, old_target);
+        assert!(g.selected(&old_target).is_none() && g.selected("a").is_none());
     }
 
     #[test]

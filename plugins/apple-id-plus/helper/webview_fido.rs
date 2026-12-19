@@ -29,6 +29,135 @@ pub fn run_webview_ceremony(challenge_json: String) -> Result<String, &'static s
     for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
     return btoa(binary);
   }
+  const REQUESTED_LANG = __LANG__;
+  const TEXTS = {
+    en: {
+      title: "Security key verification",
+      desc: "Click the button below, then follow the Windows prompt to touch your security key or enter its PIN. Verification data is sent only to Apple.",
+      useKey: "Use security key",
+      footer: "After Apple ID sign-in, nekodrop goes on to request AirDrop credentials",
+      waiting: "Waiting for Windows…",
+      prompt: "Finish the touch or PIN step in the Windows security key window",
+      verified: "Verified",
+      continuing: "Verified. Continuing Apple ID sign-in…",
+      cancelled: "Verification cancelled. Click the button to try again.",
+      failed: "Security key verification failed. Try again.",
+      retry: "Retry security key"
+    },
+    zh: {
+      title: "安全密钥验证",
+      desc: "请点击下方按钮，然后按 Windows 提示触摸安全密钥或输入 PIN。验证信息只发送给 Apple。",
+      useKey: "使用安全密钥验证",
+      footer: "Apple ID 登录完成后，nekodrop 会继续申请 AirDrop 凭据",
+      waiting: "等待 Windows 验证…",
+      prompt: "请在 Windows 安全密钥窗口中完成触摸或 PIN",
+      verified: "验证完成",
+      continuing: "验证完成，正在继续 Apple ID 登录…",
+      cancelled: "已取消验证，可点击按钮重试。",
+      failed: "安全密钥验证失败，请重试。",
+      retry: "重试安全密钥验证"
+    },
+    "zh-Hant": {
+      title: "安全密鑰驗證",
+      desc: "請點擊下方按鈕，然後依照 Windows 提示觸碰安全密鑰或輸入 PIN。驗證資訊只會傳送給 Apple。",
+      useKey: "使用安全密鑰驗證",
+      footer: "Apple ID 登入完成後，nekodrop 會繼續申請 AirDrop 憑證",
+      waiting: "等候 Windows 驗證…",
+      prompt: "請在 Windows 安全密鑰視窗中完成觸碰或 PIN",
+      verified: "驗證完成",
+      continuing: "驗證完成，正在繼續 Apple ID 登入…",
+      cancelled: "已取消驗證，可點擊按鈕重試。",
+      failed: "安全密鑰驗證失敗，請重試。",
+      retry: "重試安全密鑰驗證"
+    },
+    fr: {
+      title: "Vérification de la clé de sécurité",
+      desc: "Cliquez sur le bouton ci-dessous, puis suivez les instructions de Windows pour toucher votre clé de sécurité ou saisir son code PIN. Les données de vérification sont envoyées uniquement à Apple.",
+      useKey: "Utiliser la clé de sécurité",
+      footer: "Une fois la connexion à l’identifiant Apple terminée, nekodrop demandera les identifiants AirDrop.",
+      waiting: "En attente de Windows…",
+      prompt: "Touchez la clé ou saisissez le code PIN dans la fenêtre Windows.",
+      verified: "Vérification effectuée",
+      continuing: "Vérification effectuée. Poursuite de la connexion à l’identifiant Apple…",
+      cancelled: "Vérification annulée. Cliquez sur le bouton pour réessayer.",
+      failed: "Échec de la vérification de la clé de sécurité. Réessayez.",
+      retry: "Réessayer la vérification"
+    },
+    es: {
+      title: "Verificación de la clave de seguridad",
+      desc: "Haz clic en el botón de abajo y sigue las indicaciones de Windows para tocar la clave de seguridad o escribir su PIN. Los datos de verificación solo se envían a Apple.",
+      useKey: "Usar la clave de seguridad",
+      footer: "Cuando termine el inicio de sesión con el ID de Apple, nekodrop solicitará la credencial de AirDrop.",
+      waiting: "Esperando a Windows…",
+      prompt: "Completa el toque o el PIN en la ventana de la clave de seguridad de Windows.",
+      verified: "Verificación completada",
+      continuing: "Verificación completada. Continuando con el inicio de sesión de Apple ID…",
+      cancelled: "Verificación cancelada. Haz clic en el botón para volver a intentarlo.",
+      failed: "No se pudo verificar la clave de seguridad. Inténtalo de nuevo.",
+      retry: "Reintentar la verificación de la clave de seguridad"
+    },
+    ko: {
+      title: "보안 키 인증",
+      desc: "아래 버튼을 클릭한 다음 Windows 안내에 따라 보안 키를 터치하거나 PIN을 입력하세요. 인증 정보는 Apple에만 전송됩니다.",
+      useKey: "보안 키로 인증",
+      footer: "Apple ID 로그인이 완료되면 nekodrop이 AirDrop 자격 증명을 계속 요청합니다",
+      waiting: "Windows 인증 대기 중…",
+      prompt: "Windows 보안 키 창에서 터치 또는 PIN을 완료하세요",
+      verified: "인증 완료",
+      continuing: "인증 완료. Apple ID 로그인을 계속하는 중…",
+      cancelled: "인증이 취소되었습니다. 버튼을 클릭하여 다시 시도하세요.",
+      failed: "보안 키 인증에 실패했습니다. 다시 시도하세요.",
+      retry: "보안 키 인증 다시 시도"
+    },
+    ja: {
+      title: "セキュリティキーの確認",
+      desc: "下のボタンをクリックし、Windows の案内に従ってセキュリティキーをタッチするか PIN を入力してください。確認情報は Apple にのみ送信されます。",
+      useKey: "セキュリティキーで確認",
+      footer: "Apple ID のサインインが完了すると、nekodrop が引き続き AirDrop 認証情報を要求します",
+      waiting: "Windows の確認を待っています…",
+      prompt: "Windows のセキュリティキー ウィンドウでタッチまたは PIN を完了してください",
+      verified: "確認完了",
+      continuing: "確認完了。Apple ID のサインインを続行しています…",
+      cancelled: "確認がキャンセルされました。ボタンをクリックして再試行してください。",
+      failed: "セキュリティキーの確認に失敗しました。もう一度お試しください。",
+      retry: "セキュリティキーの確認を再試行"
+    },
+    ru: {
+      title: "Проверка ключа безопасности",
+      desc: "Нажмите кнопку ниже, затем следуйте подсказкам Windows, чтобы коснуться ключа безопасности или ввести PIN-код. Данные проверки отправляются только Apple.",
+      useKey: "Использовать ключ безопасности",
+      footer: "После завершения входа в Apple ID nekodrop продолжит запрашивать данные AirDrop.",
+      waiting: "Ожидание Windows…",
+      prompt: "Завершите касание или ввод PIN-кода в окне ключа безопасности Windows.",
+      verified: "Проверка завершена",
+      continuing: "Проверка завершена. Продолжение входа в Apple ID…",
+      cancelled: "Проверка отменена. Нажмите кнопку, чтобы повторить попытку.",
+      failed: "Не удалось проверить ключ безопасности. Повторите попытку.",
+      retry: "Повторить проверку ключа безопасности"
+    },
+    uk: {
+      title: "Перевірка ключа безпеки",
+      desc: "Натисніть кнопку нижче, а потім дотримуйтесь підказок Windows, щоб торкнутися ключа безпеки або ввести PIN-код. Дані перевірки надсилаються лише Apple.",
+      useKey: "Використати ключ безпеки",
+      footer: "Після завершення входу в Apple ID nekodrop продовжить запитувати дані AirDrop.",
+      waiting: "Очікування Windows…",
+      prompt: "Завершіть дотик або введення PIN-коду у вікні ключа безпеки Windows.",
+      verified: "Перевірку завершено",
+      continuing: "Перевірку завершено. Продовження входу в Apple ID…",
+      cancelled: "Перевірку скасовано. Натисніть кнопку, щоб спробувати ще раз.",
+      failed: "Не вдалося перевірити ключ безпеки. Спробуйте ще раз.",
+      retry: "Повторити перевірку ключа безпеки"
+    }
+  };
+  function selectedLanguage() {
+    let tag = String(REQUESTED_LANG || '').toLowerCase().replace(/_/g, '-');
+    if (!tag || tag === 'auto') tag = (navigator.language || '').toLowerCase().replace(/_/g, '-');
+    if (tag.startsWith('zh')) return /(hant|tw|hk|mo)/.test(tag) ? 'zh-Hant' : 'zh';
+    const primary = tag.split('-')[0];
+    return TEXTS[primary] ? primary : 'en';
+  }
+  const ACTIVE_TEXT = TEXTS[selectedLanguage()] || TEXTS.en;
+  const T = key => ACTIVE_TEXT[key] || TEXTS.en[key] || key;
   const css = `
     :root {
       color-scheme: light dark;
@@ -172,11 +301,11 @@ pub fn run_webview_ceremony(challenge_json: String) -> Result<String, &'static s
           <circle cx="21.18" cy="18.56" r="1.75" fill="var(--nd-card)"/>
         </svg>
         <p class="nd-kicker">nekodrop · Apple ID Plus</p>
-        <h1 class="nd-title">安全密钥验证</h1>
-        <p class="nd-desc">请点击下方按钮，然后按 Windows 提示触摸安全密钥或输入 PIN。验证信息只发送给 Apple。</p>
-        <button id="nekodrop-fido-btn" class="nd-btn" type="button">使用安全密钥验证</button>
+        <h1 class="nd-title">${T('title')}</h1>
+        <p class="nd-desc">${T('desc')}</p>
+        <button id="nekodrop-fido-btn" class="nd-btn" type="button">${T('useKey')}</button>
         <p id="nekodrop-fido-status" class="nd-status" role="status"></p>
-        <p class="nd-footer">Apple ID 登录完成后，nekodrop 会继续申请 AirDrop 凭据</p>
+        <p class="nd-footer">${T('footer')}</p>
       </div>`;
     (document.body || document.documentElement).appendChild(overlay);
     const btn = document.getElementById('nekodrop-fido-btn');
@@ -187,8 +316,8 @@ pub fn run_webview_ceremony(challenge_json: String) -> Result<String, &'static s
     };
     btn.addEventListener('click', async () => {
       btn.disabled = true;
-      btn.textContent = '等待 Windows 验证…';
-      setStatus('请在 Windows 安全密钥窗口中完成触摸或 PIN');
+      btn.textContent = T('waiting');
+      setStatus(T('prompt'));
       try {
         const c = JSON.parse(CHALLENGE_JSON);
         const cred = await navigator.credentials.get({publicKey: {
@@ -206,14 +335,14 @@ pub fn run_webview_ceremony(challenge_json: String) -> Result<String, &'static s
           clientData: bufToB64(r.clientDataJSON),
           userHandle: r.userHandle ? bufToB64(r.userHandle) : null
         };
-        btn.textContent = '验证完成';
-        setStatus('验证完成，正在继续 Apple ID 登录…');
+        btn.textContent = T('verified');
+        setStatus(T('continuing'));
         window.ipc.postMessage(JSON.stringify({type:'assertion', value: out}));
       } catch (e) {
         const cancelled = e && e.name === 'NotAllowedError';
-        setStatus(cancelled ? '已取消验证，可点击按钮重试。' : '安全密钥验证失败，请重试。', true);
+        setStatus(cancelled ? T('cancelled') : T('failed'), true);
         btn.disabled = false;
-        btn.textContent = '重试安全密钥验证';
+        btn.textContent = T('retry');
         window.ipc.postMessage(JSON.stringify({type:'error', code: cancelled ? 'webview-fido-cancelled' : 'webview-fido-failed'}));
       }
     });
@@ -222,7 +351,9 @@ pub fn run_webview_ceremony(challenge_json: String) -> Result<String, &'static s
   if (document.readyState !== 'loading') setTimeout(mount, 300);
 })();
 "#
-    .replace("__CHALLENGE__", &challenge);
+    .replace("__CHALLENGE__", &challenge)
+    .replace("__LANG__", &serde_json::to_string(&std::env::var("APPLEID_LANG").unwrap_or_default())
+        .unwrap_or_else(|_| "\"\"".into()));
     let state: Arc<Mutex<Option<Result<String, &'static str>>>> = Arc::new(Mutex::new(None));
     let ipc_state = state.clone();
     let (done_tx, done_rx) = mpsc::channel();

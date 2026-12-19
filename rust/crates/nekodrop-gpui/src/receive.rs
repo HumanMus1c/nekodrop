@@ -52,7 +52,7 @@ fn change(mode: usize) -> serde_json::Value {
     }
 }
 impl Ui {
-    pub(super) fn receive_menu(&self, root: Div, w: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn receive_menu(&self, root: Div, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let enabled = self.options.get(10) == Some(&true);
         let signed = self.state.apple_present;
         let mode = if self.options.first() == Some(&false) {
@@ -77,17 +77,19 @@ impl Ui {
                 }
             },
         ));
-        let Some(start) = self.recv_popup else {
+        let open = self.recv_popup.is_some();
+        let p = motion::glide_to(
+            w,
+            cx,
+            "recv-popup",
+            if open { 1. } else { 0. },
+            self.still,
+            if open { 0.21 } else { 0.15 },
+        );
+        if !open && p <= 0.005 {
             return root;
-        };
-        let fade = if self.still {
-            1.
-        } else {
-            (start.elapsed().as_secs_f32() / 0.15).min(1.)
-        };
-        if fade < 1. {
-            w.request_animation_frame()
         }
+        let (surface, content) = motion::popup_alphas(p);
         let hint = if !enabled {
             L::t("recv.enableHint")
         } else if !signed {
@@ -108,17 +110,19 @@ impl Ui {
             }
             let on = i == mode;
             let mut row = at(12., y, 238., 32.)
+                .rounded(px(6.))
+                .when(!on, |d| d.hover(|s| s.bg(rgb(TINT))))
                 .child(
                     at(8., 10., 12., 12.)
                         .rounded_full()
                         .border(px(1.5))
                         .border_color(rgb(if on { TEAL } else { SUB })),
                 )
-                .child(txt(28., 16., 200., title, 13., INK));
+                .child(txt(28., 16., 200., title, 13., if on { TEAL } else { INK }));
             if on {
                 row = row.child(radar::disc(14., 16., 3., TEAL))
             }
-            menu = menu.child(click(row, 71010 + i, cx, move |s, w, cx| {
+            menu = menu.child(press(row, 71010 + i, cx, move |s, w, cx| {
                 s.recv_popup = None;
                 if i == 1 && !s.state.apple_present {
                     s.navigate(Some(2),w,cx);
@@ -153,19 +157,31 @@ impl Ui {
             );
             y += h + 6.;
         }
-        root = root.child(div().absolute().size_full().occlude().on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|s, _, _, cx| {
-                s.recv_popup = None;
-                cx.notify()
-            }),
-        ));
+        if open {
+            root = root.child(div().absolute().size_full().occlude().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    s.recv_popup = None;
+                    cx.notify()
+                }),
+            ));
+        }
+        let full_h = y + 12.;
+        let cur_h = full_h * (0.92 + 0.08 * p);
+        let mut bg = rgb(BG);
+        bg.a *= surface;
+        let mut edge = rgb(EDGE);
+        edge.a *= surface;
         root.child(
-            panel(12., 44.-6.*(1.-motion::ease(fade)), 264., y + 12., 12., BG)
-                .occlude()
-                .shadow_lg()
-                .opacity(fade)
-                .child(menu),
+            at(12., 44. - 8. * (1. - p), 264., cur_h)
+                .bg(bg)
+                .rounded(px(12.))
+                .border_1()
+                .border_color(edge)
+                .overflow_hidden()
+                .shadow(motion::popup_shadow(p))
+                .when(open, |d| d.occlude())
+                .child(menu.opacity(content)),
         )
     }
 }

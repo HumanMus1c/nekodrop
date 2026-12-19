@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, HANDLE,
-    INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
+    ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -34,11 +34,14 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 pub const MUTEX_NAME: &str = "Local\\nekodrop-ui";
+pub const GLOBAL_MUTEX_NAME: &str = "Global\\nekodrop-ui";
 const ASFW_ANY: u32 = u32::MAX;
 
-/// Holds the single-instance mutex (`Local\nekodrop-ui`) for the lifetime of the primary process.
+/// Holds the single-instance mutex (`Local\nekodrop-ui`, plus `Global\nekodrop-ui`
+/// when acquired via [`acquire_or_forward`]) for the lifetime of the primary process.
 pub struct SingleInstanceGuard {
     handle: HANDLE,
+    global_handle: HANDLE,
     pub pipe_name: String,
 }
 
@@ -48,6 +51,10 @@ unsafe impl Sync for SingleInstanceGuard {}
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
         unsafe {
+            if !self.global_handle.is_null() {
+                ReleaseMutex(self.global_handle);
+                CloseHandle(self.global_handle);
+            }
             if !self.handle.is_null() {
                 ReleaseMutex(self.handle);
                 CloseHandle(self.handle);
@@ -106,13 +113,25 @@ pub fn default_pipe_name() -> String {
     format!("nekodrop-ui-{sid}")
 }
 
-/// Acquires `Local\nekodrop-ui` or forwards `args` to the existing instance over `nekodrop-ui-<SID>`.
+/// Acquires `Local\nekodrop-ui` and `Global\nekodrop-ui`, forwarding `args` over
+/// `nekodrop-ui-<SID>` when another instance is already running in this session,
+/// or returning `ErrorKind::AlreadyExists` when another Windows session owns the
+/// machine-wide `Global\nekodrop-ui` mutex (#598).
 pub fn acquire_or_forward(args: &[String]) -> io::Result<SingleInstanceOutcome> {
-    acquire_or_forward_named(MUTEX_NAME, &default_pipe_name(), args)
+    acquire_or_forward_with_global(MUTEX_NAME, Some(GLOBAL_MUTEX_NAME), &default_pipe_name(), args)
 }
 
 pub fn acquire_or_forward_named(
     mutex_name: &str,
+    pipe_name: &str,
+    args: &[String],
+) -> io::Result<SingleInstanceOutcome> {
+    acquire_or_forward_with_global(mutex_name, None, pipe_name, args)
+}
+
+pub fn acquire_or_forward_with_global(
+    mutex_name: &str,
+    global_mutex_name: Option<&str>,
     pipe_name: &str,
     args: &[String],
 ) -> io::Result<SingleInstanceOutcome> {
@@ -127,8 +146,37 @@ pub fn acquire_or_forward_named(
             let _ = forward_args_to_pipe(pipe_name, args);
             return Ok(SingleInstanceOutcome::ForwardedToExisting);
         }
+        let global_handle = if let Some(global_name) = global_mutex_name {
+            let gwide: Vec<u16> = global_name.encode_utf16().chain(Some(0)).collect();
+            let gh = CreateMutexW(null(), 1, gwide.as_ptr());
+            if gh.is_null() {
+                let err = GetLastError();
+                ReleaseMutex(handle);
+                CloseHandle(handle);
+                if err == ERROR_ACCESS_DENIED {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "nekodrop is already running in another Windows session",
+                    ));
+                }
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(gh);
+                ReleaseMutex(handle);
+                CloseHandle(handle);
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "nekodrop is already running in another Windows session",
+                ));
+            }
+            gh
+        } else {
+            null_mut()
+        };
         Ok(SingleInstanceOutcome::Primary(SingleInstanceGuard {
             handle,
+            global_handle,
             pipe_name: pipe_name.to_string(),
         }))
     }
@@ -296,4 +344,37 @@ where
             }
         })
         .expect("spawn arg pipe thread")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn global_mutex_blocks_second_session_until_released() {
+        let pid = std::process::id();
+        let local_a = format!("Local\\nekodrop-test-a-{pid}");
+        let local_b = format!("Local\\nekodrop-test-b-{pid}");
+        let global = format!("Global\\nekodrop-test-global-{pid}");
+        let pipe = format!("nekodrop-test-pipe-{pid}");
+
+        let guard = match acquire_or_forward_with_global(&local_a, Some(&global), &pipe, &[])
+            .expect("first session should acquire local + global mutexes")
+        {
+            SingleInstanceOutcome::Primary(g) => g,
+            SingleInstanceOutcome::ForwardedToExisting => panic!("unexpected forward"),
+        };
+
+        let second = acquire_or_forward_with_global(&local_b, Some(&global), &pipe, &[]);
+        assert!(
+            matches!(second, Err(ref e) if e.kind() == io::ErrorKind::AlreadyExists),
+            "second session should be rejected while first holds global mutex"
+        );
+
+        drop(guard);
+
+        let after_drop = acquire_or_forward_with_global(&local_b, Some(&global), &pipe, &[])
+            .expect("second session should acquire after first exits");
+        assert!(matches!(after_drop, SingleInstanceOutcome::Primary(_)));
+    }
 }

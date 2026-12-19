@@ -1,0 +1,168 @@
+# Automatically removes ClickFix / remote-code-execution malware comments on
+# issues and PRs, posts a warning so email-notified users do not run deleted
+# commands, and preserves the original payload in the workflow log for abuse
+# reporting. Optionally blocks the offending account if MODERATION_TOKEN (a PAT
+# with `user` scope) is configured in repository secrets.
+name: anti-spam
+
+on:
+  issue_comment:
+    types: [created, edited]
+  issues:
+    types: [opened, edited]
+
+permissions:
+  issues: write
+
+jobs:
+  guard:
+    if: >-
+      github.actor != 'github-actions[bot]' &&
+      github.event.sender.type != 'Bot'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for ClickFix / remote-execution spam
+        uses: actions/github-script@v7
+        env:
+          MODERATION_TOKEN: ${{ secrets.MODERATION_TOKEN }}
+        with:
+          script: |
+            const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+            const isComment = context.eventName === 'issue_comment';
+            const target = isComment ? context.payload.comment : context.payload.issue;
+            const issue = context.payload.issue;
+            if (!target || !issue) return;
+
+            const assoc = target.author_association || '';
+            if (TRUSTED.has(assoc)) {
+              core.info(`Skipping trusted author (${target.user?.login}, ${assoc})`);
+              return;
+            }
+
+            const body = target.body || '';
+            if (body.includes('<!-- nekodrop-anti-spam -->')) return;
+
+            // High-confidence remote download-and-execute / ClickFix patterns.
+            // Kept strict so ordinary diagnostics (netsh, Get-NetAdapter, report.ps1, logs) never match.
+            const RULES = [
+              {
+                name: 'powershell-iex-remote',
+                re: /\b(?:iex|Invoke-Expression)\b[\s\S]{0,160}\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString|DownloadFile|Net\.WebClient|WebClient)\b/i,
+              },
+              {
+                name: 'powershell-remote-pipe-iex',
+                re: /\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString|DownloadFile|Net\.WebClient)\b[\s\S]{0,160}\|\s*(?:iex|Invoke-Expression)\b/i,
+              },
+              {
+                name: 'powershell-obfuscated-irm',
+                re: /\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\s*\([^\n]{0,160}-f\s*["']/i,
+              },
+              {
+                name: 'powershell-encoded-command',
+                re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]{0,120}(?:-e|-en|-enc|-encodedcommand)\s+[A-Za-z0-9+/=]{40,}/i,
+              },
+              {
+                name: 'mshta-remote',
+                re: /\bmshta(?:\.exe)?\s+(?:["']?https?:\/\/|javascript:|vbscript:)/i,
+              },
+              {
+                name: 'certutil-urlcache',
+                re: /\bcertutil(?:\.exe)?\b[^\n]{0,120}-urlcache\b/i,
+              },
+              {
+                name: 'curl-wget-pipe-shell',
+                re: /\b(?:curl|wget)\b[^\n|]{0,200}https?:\/\/[^\n|]{0,200}\|\s*(?:sudo\s+)?(?:ba?sh|sh|zsh|pwsh|powershell)\b/i,
+              },
+            ];
+
+            const matched = RULES.find((r) => r.re.test(body));
+            if (!matched) {
+              core.info('Clean: no ClickFix/RCE pattern matched.');
+              return;
+            }
+
+            const offender = target.user?.login || 'unknown';
+            core.warning(`Detected suspected malware spam (${matched.name}) by @${offender} on #${issue.number}`);
+            core.info(`--- EVIDENCE START ---\nEvent: ${context.eventName}\nAuthor: ${offender} (${assoc})\nIssue: #${issue.number}\nTarget ID: ${target.id}\nRule: ${matched.name}\nBody:\n${body}\n--- EVIDENCE END ---`);
+
+            const { owner, repo } = context.repo;
+            if (isComment) {
+              await github.rest.issues.deleteComment({
+                owner,
+                repo,
+                comment_id: target.id,
+              });
+              core.info(`Deleted malicious comment ${target.id}`);
+            } else {
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: issue.number,
+                state: 'closed',
+                state_reason: 'not_planned',
+              });
+              core.info(`Closed malicious issue #${issue.number}`);
+            }
+
+            // Optional auto-block if MODERATION_TOKEN (PAT with `user` scope) is provided.
+            let blocked = false;
+            const modToken = process.env.MODERATION_TOKEN || '';
+            if (modToken && offender !== 'unknown') {
+              try {
+                const res = await fetch(`https://api.github.com/user/blocks/${encodeURIComponent(offender)}`, {
+                  method: 'PUT',
+                  headers: {
+                    Authorization: `Bearer ${modToken}`,
+                    Accept: 'application/vnd.github+json',
+                    'X-GitHub-Api-Version': '2022-11-28',
+                    'User-Agent': 'nekodrop-anti-spam',
+                  },
+                });
+                blocked = res.status === 204;
+                core.info(`Auto-block @${offender}: HTTP ${res.status}`);
+              } catch (err) {
+                core.warning(`Auto-block failed: ${err}`);
+              }
+            }
+
+            // Avoid duplicate warnings if multiple comments get deleted quickly.
+            const existing = await github.rest.issues.listComments({
+              owner,
+              repo,
+              issue_number: issue.number,
+              per_page: 20,
+            });
+            const alreadyWarned = existing.data.some(
+              (c) => (c.body || '').includes('<!-- nekodrop-anti-spam -->') && (c.body || '').includes(`\`${offender}\``),
+            );
+            if (!alreadyWarned) {
+              const targetZh = isComment ? '评论' : '内容';
+              const targetEn = isComment ? 'comment' : 'issue';
+              const baseZh = isComment ? '已自动删除' : '已自动关闭并锁定';
+              const baseEn = isComment ? 'automatically deleted' : 'automatically closed and locked';
+              const actionNoteZh = blocked ? `${baseZh}并封禁该账号` : baseZh;
+              const actionNoteEn = blocked ? `${baseEn} and the account was blocked` : baseEn;
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issue.number,
+                body: [
+                  '<!-- nekodrop-anti-spam -->',
+                  '⚠️ **自动安全提醒 / Automated Security Warning**',
+                  '',
+                  `账号 \`${offender}\` 刚刚发布的${targetZh}触发了恶意远程执行脚本拦截规则（\`${matched.name}\`），${actionNoteZh}。如果你通过邮件通知看到了其中的 PowerShell / 终端命令，**请绝对不要运行**！`,
+                  '',
+                  `A ${targetEn} by \`${offender}\` matched our remote-code-execution spam filter (\`${matched.name}\`) and was ${actionNoteEn}. If you saw a PowerShell or shell command in an email notification, **do NOT run it**.`,
+                ].join('\n'),
+              });
+            }
+
+            if (!isComment) {
+              await github.rest.issues.lock({
+                owner,
+                repo,
+                issue_number: issue.number,
+                lock_reason: 'spam',
+              });
+              core.info(`Locked malicious issue #${issue.number}`);
+            }

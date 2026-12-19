@@ -115,6 +115,9 @@ public static class CardCatalog
     /* winawdl_radio (RTL8852 PCIe / RTL8832CU USB) does not reset outgoing BA /
      * reorder state on a second RADIO_LINK_SET_ADDRESS, so keep hot rotation off (-R). */
     static readonly AdapterCapabilities Rtl8852Caps = new(false, false, false, 0x10000, SupportsHotMacRotation: false);
+    /* RTL8821CE (PCIe, Jaguar2 C8821C): 64 KiB BAR2 on the 88xx ring plane; no station,
+     * no fast send and no HE80 (1T1R 802.11ac). */
+    static readonly AdapterCapabilities Rtl8821Caps = new(false, false, false, 0x10000, SupportsHotMacRotation: false);
     /* RTL8832CU (USB): monitor and inject only, and WinUSB maps no register BAR. */
     static readonly AdapterCapabilities RtlUsbCaps = new(false, false, false, 0, SupportsHotMacRotation: false);
     /* RTL8821CU (USB, Jaguar2 C8821C): the same devourer radio over WinUSB, monitor/inject only,
@@ -178,6 +181,13 @@ public static class CardCatalog
         // in-box Microsoft one, because this card ships on netrtwlane.inf.
         new AdapterProfile("10EC", "C822", "Realtek", "RTL8822CE (experimental)", ChipKind.Rtl8852,
             Rtl8852Caps,
+            ProxyInf, ProxyService, ProxyProvider, ["Realtek", "Microsoft"], Active: true),
+        // RTL8821CE (10EC:C821): Jaguar2/8821C, 1T1R 802.11ac, on the same 88xx
+        // BD ring plane as the 8822CE. Same Devourer backend and user-mode proxy,
+        // on-demand only; BAR2 is 64 KiB, which Rtl8852Caps already allows. This
+        // card also ships on the in-box netrtwlane.inf, so accept Microsoft too.
+        new AdapterProfile("10EC", "C821", "Realtek", "RTL8821CE (experimental)", ChipKind.Rtl8821,
+            Rtl8821Caps,
             ProxyInf, ProxyService, ProxyProvider, ["Realtek", "Microsoft"], Active: true),
         new AdapterProfile("10EC", "B852", "Realtek", "RTL8852BE", ChipKind.Rtl8852,
             Rtl8852Caps,
@@ -495,6 +505,7 @@ public static class CardCatalog
         {
             (ChipKind.Iwx, new() { Stop = RadioStop.QuitCheckExit, EarlyFirmwareFault = true }),
             (ChipKind.Rtl8852, new() { Stop = RadioStop.ExitsOnPipeClose }),
+            (ChipKind.Rtl8821, new() { Stop = RadioStop.ExitsOnPipeClose, SingleStream = true }),
             (ChipKind.Rtl8852Usb, new() { Stop = RadioStop.ExitsOnPipeClose }),
             (ChipKind.Rtl8821Usb, new() { Stop = RadioStop.ExitsOnPipeClose, SingleStream = true }),
             (ChipKind.Rtw89, new() { Stop = RadioStop.QuitCheckExit }),
@@ -516,11 +527,12 @@ public static class CardCatalog
               "chip start channels");
 
         // The Intel IDs checked below, plus the Ma AX211 (7E40), BE200, RTL8852CE, RTL8852BE (B852/B85B),
-        // RTL8922AE (8922/892B), MT7902, MT7925 and its RZ717 ID (#195), five MT7922/MT7921/MT7920 IDs, three MT7927 IDs
-        // the RTL8832CU USB adapter and the RTL8821CU USB adapter: 40 active profiles.
+        // RTL8922AE (8922/892B), RTL8821CE (C821), MT7902, MT7925 and its RZ717 ID (#195),
+        // five MT7922/MT7921/MT7920 IDs, three MT7927 IDs, the RTL8832CU USB adapter and
+        // the RTL8821CU USB adapter: 41 active profiles.
         string[] intel = ["43F0", "A0F0", "02F0", "06F0", "34F0", "3DF0", "4DF0",
                           "2723", "2725", "7A70", "7AF0", "51F0", "51F1", "54F0", "7F70", "7740", "A840", "7E40", "E440"];
-        Check(ActiveProfiles.Count == intel.Length + 21, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 21}");
+        Check(ActiveProfiles.Count == intel.Length + 22, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 22}");
         Check(AllProfiles.Count == ActiveProfiles.Count, $"{AllProfiles.Count} total profiles, expected {ActiveProfiles.Count}");
         foreach (var dev in intel)
         {
@@ -647,6 +659,31 @@ public static class CardCatalog
             Check(IsVendorProviderMatch(r822, "Microsoft"), "in-box Microsoft provider not matched for 10EC:C822");
             Check(!IsVendorProviderMatch(r822, "Intel"), "Intel provider matched as 10EC:C822's");
             Check(!IsVendorProviderMatch(r822, "winairdrop project"), "proxy provider matched as 10EC:C822's");
+        }
+        // Built-in Realtek RTL8821CE: Jaguar2 on the 88xx plane, on demand only.
+        const string rtl8821ce = "PCI\\VEN_10EC&DEV_C821&SUBSYS_C02417AA&REV_00\\00E04CFFFEC8210100";
+        var c821 = MatchActive(rtl8821ce);
+        if (c821 is null) fail.Add("10EC:C821 is not active");
+        else
+        {
+            Check(Classify(rtl8821ce) == c821, "10EC:C821 Classify and MatchActive disagree");
+            Check(MatchActive("pci\\ven_10ec&dev_c821") == c821, "lower-case 10EC:C821 not taken");
+            Check(c821.HardwareId == "PCI\\VEN_10EC&DEV_C821", $"10EC:C821 hardware ID {c821.HardwareId}");
+            Check(c821.VendorName == "Realtek" && c821.Chip == ChipKind.Rtl8821,
+                  $"10EC:C821 vendor {c821.VendorName} backend {c821.Chip}");
+            Check(c821.FamilyName == "RTL8821CE (experimental)", $"10EC:C821 family name {c821.FamilyName}");
+            Check(c821.Capabilities == Rtl8821Caps && !c821.Capabilities.SupportsConcurrentWifi &&
+                  !c821.Capabilities.SupportsFastSend && !c821.Capabilities.SupportsAggregate &&
+                  c821.Capabilities.MinBarBytes == 0x10000, $"10EC:C821 capabilities {c821.Capabilities}");
+            Check(c821.ProxyService == "WUDFRd" && c821.ProxyProvider == "winairdrop project",
+                  $"10EC:C821 proxy service/provider {c821.ProxyService} / {c821.ProxyProvider}");
+            Check(EffectiveMode(NetMode.Concurrent, c821.Capabilities) == NetMode.OnDemand, "10EC:C821 Concurrent not forced to OnDemand");
+            Check(EffectiveMode(NetMode.OnDemand, c821.Capabilities) == NetMode.OnDemand, "10EC:C821 OnDemand changed");
+            Check(EffectiveMode(NetMode.Off, c821.Capabilities) == NetMode.Off, "10EC:C821 Off changed");
+            Check(IsVendorProviderMatch(c821, "Realtek Semiconductor Corp."), "Realtek provider not matched for 10EC:C821");
+            Check(IsVendorProviderMatch(c821, "Microsoft"), "in-box Microsoft provider not matched for 10EC:C821");
+            Check(!IsVendorProviderMatch(c821, "Intel"), "Intel provider matched as 10EC:C821's");
+            Check(!IsVendorProviderMatch(c821, "winairdrop project"), "proxy provider matched as 10EC:C821's");
         }
         foreach (var dev in new[] { "B852", "B85B" })
         {

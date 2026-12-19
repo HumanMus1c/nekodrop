@@ -937,7 +937,7 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     };
 
     let received = rx_start.elapsed();
-    let bytes = extractor.decoded();
+    let bytes = extractor.payload_bytes();
     let stored = match extractor.finish() {
         Ok(s) => s,
         Err(e) => {
@@ -1039,7 +1039,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 extractor.feed(&conn.buffered()[..take])?;
                 conn.consume(take);
                 left -= take as u64;
-                incoming.progress(acc, extractor.decoded());
+                incoming.progress(acc, extractor.payload_bytes());
             }
             log::info!("upload {tid}: {transferred} bytes received");
             Ok(true)
@@ -1131,7 +1131,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     extractor.feed(&conn.buffered()[..take])?;
                     conn.consume(take);
                     left -= take as u64;
-                    incoming.progress(acc, extractor.decoded());
+                    incoming.progress(acc, extractor.payload_bytes());
                 }
                 tokio::select! {
                     r = conn.chunk_end(READ_IDLE_TIMEOUT) => r?,

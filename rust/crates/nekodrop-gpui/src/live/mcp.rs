@@ -30,7 +30,9 @@ pub(super) struct Access {
     undo: Option<(bool, bool)>,
     dropped: u64,
     audit: std::collections::VecDeque<Value>,
-    logs: std::collections::VecDeque<Value>,
+    logs: std::collections::VecDeque<query::Log>,
+    log_start: Option<u64>,
+    evicted: Option<u64>,
     samples: std::collections::VecDeque<Value>,
     trial_requested: bool,
     pub(super) buffers: buffers::Buffers,
@@ -152,6 +154,8 @@ impl Access {
             self.samples.clear();
             self.audit.clear();
             self.logs.clear();
+            self.evicted = None;
+            self.log_start = None;
             self.undo = None;
             *state = Status {
                 saved: self.buffers.saved(),
@@ -169,6 +173,7 @@ impl Access {
                 return;
             };
             let (tx, rx) = mpsc::channel(1);
+            self.log_start = Some(now());
             self.listener = Some((tokio::spawn(serve(pipe, tx)), rx));
         }
         state.duration = 0;
@@ -282,7 +287,8 @@ impl Access {
                     "plugins":runtime["plugins"],"brokenPlugins":runtime["brokenPlugins"],
                     "serviceConnected":runtime["serviceConnected"],"previewUpdates":s.update_preview,
                     "modules":s.available.as_ref(),"relayOn":settings.relay_on});
-                data["recent_diagnostics"] = self.query_logs(&json!({"limit":32}))?["entries"].clone();
+                self.diagnostic_window(&mut data);
+                query::compact_buffers(&mut data);
                 data["recent_failures"] = query::history(&s.history, &json!({"status":"failed","limit":12}))?["entries"].clone();
                 data["actions"] = json!(self.audit.iter().rev().take(32).collect::<Vec<_>>());
                 if action == "diagnostics" {
@@ -500,6 +506,7 @@ fn radio(raw: &Value) -> Value {
         "effectiveMode",
         "channel",
         "pinChannel",
+        "channelWidth",
         "idleSeconds",
         "card",
         "deaf",

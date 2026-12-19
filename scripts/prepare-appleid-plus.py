@@ -226,6 +226,7 @@ mod plus_headers_tests {
         "    if crate::JSON.load(std::sync::atomic::Ordering::Relaxed) {\n"
         "        crate::event(crate::gsa_diagnostics::summarize(&response, status.as_u16()));\n"
         "    }\n    check(&response)?;")
+    text = replace_once(text, '("7.21", CLIENT_INFO)', '("15.11", CLIENT_INFO)')
     path.write_text(text, encoding="utf-8")
     http = crate / "src" / "http.rs"
     http.write_text(replace_once(http.read_text(encoding="utf-8"),
@@ -237,7 +238,32 @@ mod plus_headers_tests {
                         return Err(e);
                     }
                     let retryable = e.contains("-27952")''')
+    text = replace_once(text, '    load_client_info(&out);', '''    if !plus_flag("APPLEID_PLUS_NO_HEADER_FALLBACK") {
+        load_client_info(&out);
+    }''')
+    text = replace_once(text, 'if retryable && idx + 1 < gsa::CLIENT_PROFILES.len()',
+        'if !plus_flag("APPLEID_PLUS_NO_HEADER_FALLBACK") && retryable && idx + 1 < gsa::CLIENT_PROFILES.len()')
+    text = replace_once(text, '        Some("--contacts") => match', '''        Some("--contacts-app-password") if plus_flag("APPLEID_PLUS_APP_PASSWORD_CONTACTS") => {
+            let input = read_request();
+            match contacts::sync_app_password(&out, &input).await {
+                Ok(_) => 0,
+                Err(e) => { say!("contacts not read: {e}"); 1 }
+            }
+        }
+        Some("--contacts") if !plus_flag("APPLEID_PLUS_APP_PASSWORD_CONTACTS") => match''')
+    start = text.index('    match session.pet() {')
+    end = text.index('    save_session(out, &session)?;', start)
+    text = text[:start] + '    if !plus_flag("APPLEID_PLUS_APP_PASSWORD_CONTACTS") {\n' + ''.join(
+        '    ' + line for line in text[start:end].splitlines(keepends=True)
+    ) + '    }\n' + text[end:]
+    text = replace_once(text, '    if let Err(e) = contacts::sync(out).await {',
+        '    if !plus_flag("APPLEID_PLUS_APP_PASSWORD_CONTACTS")\n        && let Err(e) = contacts::sync(out).await {')
+    text += '''\nfn plus_flag(name: &str) -> bool {
+    std::env::var(name).as_deref() == Ok("1")
+}
+'''
     main.write_text(text, encoding="utf-8")
+    patch_contacts(root, crate / "src" / "contacts.rs")
     manifest = crate / "Cargo.toml"
     text = manifest.read_text(encoding="utf-8")
     text = replace_once(text, 'name = "wirdrop-appleid"', 'name = "nekodrop-appleid-plus-prototype"')
@@ -259,6 +285,21 @@ mod plus_headers_tests {
     aidc_text = replace_once(aidc_text,
         '.header("X-MMe-Client-Info", CLIENT_INFO)',
         '.header("X-MMe-Client-Info", crate::gsa::client_info())')
+    aidc_text = '\n'.join(line for line in aidc_text.split('\n')
+        if not line.startswith(('const AGENT: &str =', 'const CLIENT_INFO: &str =')))
+    # Only the isolated Plus copy unwraps CMS. Keep the standard helper's
+    # upstream record parsing and its original stored CMS unchanged.
+    aidc_text = replace_once(aidc_text, "use std::path::Path;",
+        'mod aidv_cms { include!("aidv_cms.rs"); }\n\nuse std::path::Path;')
+    aidc_text = replace_once(aidc_text, 'record_hashes(&record)?',
+        'record_hashes(&aidv_cms::content(&record)?)?')
+    aidc_text = replace_once(aidc_text, 'let hashes = record_hashes(record)?;',
+        'let hashes = record_hashes(&aidv_cms::content(record)?)?;')
+    aidc_text = replace_once(aidc_text,
+        'let record = record_plist(&std::fs::read(dir.join("validation_record.cms")).map_err(|e| e.to_string())?)?;',
+        'let cms = std::fs::read(dir.join("validation_record.cms")).map_err(|e| e.to_string())?;\n    let record = record_plist(&aidv_cms::content(&cms)?)?;')
+    shutil.copy2(root / "scripts" / "patches" / "aidv-cms.rs",
+                 crate / "src" / "aidv_cms.rs")
     aidc_path.write_text(aidc_text, encoding="utf-8")
     print(f"Prepared isolated FIDO helper: {manifest}")
     print(f"Prepared 32-bit anisette helper: {anisette_manifest}")
@@ -268,6 +309,72 @@ mod plus_headers_tests {
     print(f"  cargo build --manifest-path {anisette_manifest} --target i686-pc-windows-msvc --ignore-rust-version")
     print("  copy crates/appleid-anisette/target/i686-pc-windows-msvc/debug/appleid-anisette.exe next to appleid-plus.exe")
     print("Not installed. No account requests have been made.")
+
+
+def patch_contacts(root, path):
+    text = path.read_text(encoding="utf-8")
+    text = replace_once(text, '    let pair = b64(&format!("{dsid}:{token}"));', '''    let pair = b64(&format!("{dsid}:{token}"));
+    read_address_books(&[
+        format!("X-MobileMe-AuthToken {pair}"), format!("Basic {pair}")
+    ], Some(dsid)).await
+}
+
+async fn read_address_books(auths: &[String], dsid: Option<&str>)
+    -> Result<(usize, Vec<(bool, String)>, Option<String>), String>
+{
+    let app_password = dsid.is_none();''')
+    for method, count in [('PROPFIND', 3), ('REPORT', 1)]:
+        old = f'dav("{method}",'
+        if text.count(old) != count:
+            raise ValueError(f'CardDAV {method} call sites moved')
+        text = text.replace(old, f'contacts_dav(app_password, "{method}",')
+    text = replace_once(text, '    for auth in [format!("X-MobileMe-AuthToken {pair}"), format!("Basic {pair}")] {',
+        '    for auth in auths {')
+    text = replace_once(text, 'let (status, xml) = contacts_dav(app_password, "PROPFIND", &format!("{CARDDAV}/")',
+        'let (status, xml, origin) = contacts_dav(app_password, "PROPFIND", &format!("{CARDDAV}/")')
+    text = replace_once(text, '            chosen = Some((auth, principal.unwrap_or_else(|| format!("/{dsid}/principal/"))));', '''            let principal = principal.or_else(|| dsid.map(|id| format!("/{id}/principal/")))
+                .ok_or("CardDAV did not return an account principal")?;
+            chosen = Some((auth, resolve_href(app_password, &origin, &principal)?));''')
+    text = replace_once(text, '    let principal_url = absolute(CARDDAV, &principal);\n    let (status, xml) = contacts_dav(app_password, "PROPFIND", &principal_url',
+        '    let (status, xml, principal_url) = contacts_dav(app_password, "PROPFIND", &principal')
+    text = replace_once(text, '.and_then(|h| elements(h, "href").first().map(|s| absolute(&principal_url, s)));',
+        '.and_then(|h| elements(h, "href").first().copied())\n        .map(|s| resolve_href(app_password, &principal_url, s)).transpose()?;')
+    text = replace_once(text, '    let (status, xml) = contacts_dav(app_password, "PROPFIND", &home,',
+        '    let (status, xml, home) = contacts_dav(app_password, "PROPFIND", &home,')
+    text = replace_once(text, '.filter_map(|r| elements(r, "href").first().map(|h| absolute(&home, h)))\n        .collect();',
+        '.filter_map(|r| elements(r, "href").first().copied())\n        .map(|h| resolve_href(app_password, &home, h))\n        .collect::<Result<_, _>>()?;')
+    text = replace_once(text, '        let (status, xml) = contacts_dav(app_password, "REPORT",',
+        '        let (status, xml, _) = contacts_dav(app_password, "REPORT",')
+    text = replace_once(text, '        for card in elements(&xml, "address-data") {', '''        if app_password && elements(&xml, "response").iter().any(|r| elements(r, "address-data").is_empty()) {
+            return Err("CardDAV returned an incomplete address book".into());
+        }
+        for card in elements(&xml, "address-data") {''')
+    # A partial result must never overwrite the previous address book in app-password mode.
+    text = replace_once(text, '        if status != 207 {\n            say!("address book read failed:',
+        '        if status != 207 {\n            if app_password { return Err(format!("CardDAV address book failed (HTTP {status})")); }\n            say!("address book read failed:')
+    for label in ['let name = elements', 'let books: Vec<String>']:
+        text = replace_once(text, f'    {label}',
+            f'    if app_password && status != 207 {{ return Err(format!("CardDAV discovery failed (HTTP {{status}})")); }}\n    {label}')
+    text = replace_once(text, '    say!("account name from iCloud:', '''    store_contacts(out, cards, ids, name)
+}
+
+fn store_contacts(out: &Path, cards: usize, ids: Vec<(bool, String)>, name: Option<String>) -> Result<String, String> {
+    say!("account name from iCloud:''')
+    text = replace_once(text, '    crate::name::save(out, name.as_deref(), None, true);\n', '')
+    text = replace_once(text, '    std::fs::write(dir.join(HASHES_FILE), body.join("\\n")).map_err(|e| e.to_string())?;', '''    use std::io::Write;
+    let temporary = dir.join(format!(".{HASHES_FILE}.{}.tmp", std::process::id()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
+        .open(&temporary).map_err(|e| e.to_string())?;
+    let result = file.write_all(body.join("\\n").as_bytes());
+    drop(file);
+    let result = result.and_then(|()| std::fs::rename(&temporary, dir.join(HASHES_FILE)));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(e.to_string());
+    }
+    crate::name::save(out, name.as_deref(), None, true);''')
+    text += (root / "plugins" / "apple-id-plus" / "helper" / "app_password_contacts.rs").read_text(encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
 
 
 if __name__ == "__main__":

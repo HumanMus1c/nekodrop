@@ -1074,12 +1074,12 @@ mod platform {
         Ok(())
     }
 
-    pub fn restart(instance_id: &str) -> Result<bool, CardError> {
+    fn run_pnputil(args: &[&str], timeout: Duration) -> Result<std::process::Output, CardError> {
         let pnputil = Path::new(&windows_dir())
             .join("System32")
             .join("pnputil.exe");
         let mut child = Command::new(&pnputil)
-            .args(["/restart-device", instance_id])
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1087,41 +1087,56 @@ mod platform {
             .spawn()
             .map_err(|e| CardError::Restart(e.to_string()))?;
 
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let status = loop {
+        let deadline = Instant::now() + timeout;
+        loop {
             match child.try_wait() {
-                Ok(Some(st)) => break st,
+                Ok(Some(_)) => break,
                 Ok(None) => {
                     if Instant::now() >= deadline {
                         let _ = child.kill();
                         let _ = child.wait();
-                        return Err(CardError::Restart(
-                            "pnputil /restart-device timed out".to_string(),
-                        ));
+                        return Err(CardError::Restart(format!(
+                            "pnputil {} timed out",
+                            args.first().copied().unwrap_or("")
+                        )));
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 Err(e) => return Err(CardError::Restart(e.to_string())),
             }
-        };
-
-        let out = child
-            .wait_with_output()
-            .map_err(|e| CardError::Restart(e.to_string()))?;
-        if !status.success() {
-            let text = format!(
-                "{} {}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            )
-            .replace(['\r', '\n'], " ");
-            return Err(CardError::Restart(format!(
-                "pnputil /restart-device exited {}: {}",
-                status.code().unwrap_or(-1),
-                text.trim()
-            )));
         }
-        Ok(true)
+
+        child
+            .wait_with_output()
+            .map_err(|e| CardError::Restart(e.to_string()))
+    }
+
+    pub fn restart(instance_id: &str) -> Result<bool, CardError> {
+        let out = run_pnputil(&["/restart-device", instance_id], Duration::from_secs(30))?;
+        if out.status.success() {
+            return Ok(true);
+        }
+        let text = format!(
+            "{} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .replace(['\r', '\n'], " ");
+
+        // A card wedged in Code 10 (e.g. MT7922/RZ616 after repeated firmware start
+        // failures, #598) can reject /restart-device but recover cleanly when the
+        // devnode is removed (keeping drivers installed) and re-enumerated.
+        let remove = run_pnputil(&["/remove-device", instance_id], Duration::from_secs(30));
+        let scan = run_pnputil(&["/scan-devices"], Duration::from_secs(30));
+        if remove.is_ok_and(|o| o.status.success()) && scan.is_ok_and(|o| o.status.success()) {
+            return Ok(true);
+        }
+
+        Err(CardError::Restart(format!(
+            "pnputil /restart-device exited {}: {}",
+            out.status.code().unwrap_or(-1),
+            text.trim()
+        )))
     }
 }
 

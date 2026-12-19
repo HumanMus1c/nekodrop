@@ -19,6 +19,9 @@ pub const LINUX_FIRMWARE_COMMIT: &str = "a1ebb5ad7eae3caca60b8b3db5792cf43339ba5
 /// Pinned `ForbiddenItlwm` commit matching `scripts/fetch-deps.ps1`.
 pub const FORBIDDEN_ITLWM_COMMIT: &str = "96ff71e0211789239f6fbf6b64ac8e7fd22b41aa";
 
+// An independent, versioned branch: the main source mirror can be refreshed separately.
+const GITEE_FIRMWARE: &str = "https://gitee.com/nanonoan/nekodrop/raw/firmware-v1/firmware";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirmwareOrigin {
     /// Path relative to `linux-firmware` repository root (e.g. `intel/iwlwifi/...`).
@@ -37,7 +40,7 @@ pub struct FirmwareBlob {
 impl FirmwareBlob {
     /// Ordered candidate download URLs for this blob (custom mirror first if set).
     pub fn urls(&self, mirror_base: Option<&str>) -> Vec<String> {
-        let mut out = Vec::with_capacity(3);
+        let mut out = Vec::with_capacity(4);
         if let Some(base) = mirror_base
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -64,6 +67,12 @@ impl FirmwareBlob {
                     self.name
                 ));
             }
+        }
+        // Custom mirror (if any), original source, Gitee, then the existing backup.
+        // All downloads still have to match the same compiled-in digest.
+        let gitee = format!("{GITEE_FIRMWARE}/{}", self.name);
+        if !out.contains(&gitee) {
+            out.insert(out.len() - 1, gitee);
         }
         out
     }
@@ -396,7 +405,7 @@ pub fn blobs_for_vid_pid(vid: &str, pid: &str) -> Option<&'static [FirmwareBlob]
         // Realtek RTL8922AE / RTL8922AE-VS
         ("10EC", "8922" | "892B") => Some(RTW8922A_SET),
         // Realtek devourer-based PCIe & USB adapters (embedded firmware)
-        ("10EC", "B852" | "B85B" | "C852" | "C822") | ("2357", "0150") | ("0BDA", "C820") => {
+        ("10EC", "B852" | "B85B" | "C852" | "C821" | "C822") | ("2357", "0150") | ("0BDA", "C820") => {
             Some(EMBEDDED_SET)
         }
         // MediaTek MT7902
@@ -586,10 +595,10 @@ fn download_verified(
 ) -> Result<String, String> {
     let urls = blob.urls(mirror);
     let mut errors = Vec::new();
-    for url in &urls {
+    for (index, url) in urls.iter().enumerate() {
         let tmp = temp_sibling(dst);
         let _ = fs::remove_file(&tmp);
-        match curl_download(url, &tmp) {
+        match curl_download(url, &tmp, index + 1 == urls.len()) {
             Ok(()) => {
                 match file_sha256_upper(&tmp) {
                     Ok(got) if got.eq_ignore_ascii_case(blob.sha256) => {
@@ -639,18 +648,22 @@ fn curl_program() -> PathBuf {
     }
 }
 
-fn curl_download(url: &str, dest: &Path) -> Result<(), String> {
+fn curl_download(url: &str, dest: &Path, last: bool) -> Result<(), String> {
     let mut cmd = Command::new(curl_program());
     cmd.args([
         "-fsSL",
         "--retry",
-        "2",
+        if last { "2" } else { "0" },
         "--retry-delay",
         "1",
         "--connect-timeout",
-        "15",
+        if last { "15" } else { "6" },
         "--max-time",
         "120",
+        "--speed-limit",
+        "1",
+        "--speed-time",
+        "12",
         "--output",
     ])
     .arg(dest)
@@ -726,7 +739,7 @@ mod tests {
         assert_eq!(rtw89[0].name, "rtw8922a_fw.bin");
 
         let rtl_embedded =
-            plan_for_devices(&["10EC:C852".into(), "2357:0150".into(), "0BDA:C820".into()]).unwrap();
+            plan_for_devices(&["10EC:C821".into(), "10EC:C852".into(), "2357:0150".into(), "0BDA:C820".into()]).unwrap();
         assert!(rtl_embedded.is_empty());
 
         let mtk = plan_for_devices(&["14C3:7925".into(), "14C3:0717".into()]).unwrap();
@@ -747,7 +760,7 @@ mod tests {
             "8086:A0F0", "8086:2723", "8086:2725", "8086:7A70", "8086:7AF0", "8086:51F0",
             "8086:51F1", "8086:54F0", "8086:7F70", "8086:272B", "8086:7740", "8086:A840",
             "8086:7E40", "8086:E440", "10EC:8922", "10EC:892B", "10EC:B852", "10EC:B85B", "10EC:C852",
-            "10EC:C822", "2357:0150", "0BDA:C820", "14C3:7902", "14C3:7920", "14C3:7961", "14C3:0608",
+            "10EC:C821", "10EC:C822", "2357:0150", "0BDA:C820", "14C3:7902", "14C3:7920", "14C3:7961", "14C3:0608",
             "14C3:7922", "0B48:7922", "14C3:0616", "14C3:7925", "14C3:0717", "14C3:7927", "14C3:6639",
             "14C3:0738",
         ];
@@ -761,7 +774,15 @@ mod tests {
                 "non-hex sha256 for {}",
                 b.name
             );
-            assert!(b.urls(None).len() >= 2, "missing fallback URL for {}", b.name);
+            let urls = b.urls(None);
+            assert_eq!(urls.len(), 3);
+            assert_eq!(urls[1], format!("{GITEE_FIRMWARE}/{}", b.name));
+            assert!(urls[0].starts_with(match b.origin {
+                FirmwareOrigin::ForbiddenItlwm => "https://raw.githubusercontent.com/",
+                FirmwareOrigin::LinuxFirmware(_) => "https://gitlab.com/",
+            }));
+            assert_eq!(&b.urls(Some("https://example.org/fw"))[1..], urls.as_slice());
+            assert_eq!(b.urls(Some(GITEE_FIRMWARE)).len(), 3);
         }
     }
 

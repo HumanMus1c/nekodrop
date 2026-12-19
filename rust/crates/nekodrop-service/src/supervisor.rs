@@ -213,6 +213,8 @@ struct SupervisorRuntime {
     down: Option<Instant>,
     awdl_data: Option<u64>,
     unicast: Option<u64>,
+    unhandled_at: Option<Instant>,
+    unhandled_count: u64,
 }
 impl SupervisorRuntime {
     fn new(known: KnownNetworks, now: Instant) -> Self {
@@ -274,6 +276,8 @@ impl SupervisorRuntime {
             down: Some(now),
             awdl_data: None,
             unicast: None,
+            unhandled_at: None,
+            unhandled_count: 0,
         }
     }
 }
@@ -490,6 +494,7 @@ pub struct SupervisorInner {
     pub caps: AdapterCapabilities,
     pub profiles: Vec<AdapterProfile>,
     pub visible_panels: HashSet<u64>,
+    pub radio_holds: HashSet<u64>,
     pub tx_stall: TxStallDetector,
     pub rx_deaf: RxDeafDetector,
     pub passive_wake_gate: PassiveWakeGate,
@@ -535,6 +540,13 @@ impl SupervisorInner {
         }
     }
 
+    fn channel_widths(&self) -> &'static [i32] {
+        let Some(p) = self.active_profile.as_ref() else { return &[]; };
+        let narrow = self.config.ax201_sof_narrow_149
+            .unwrap_or(!crate::card_catalog::is_ax201_sof_hr_7a70(p));
+        radio_backends::channel_widths(p, narrow)
+    }
+
     pub fn snapshot(&self) -> Value {
         let profile = self.active_profile.as_ref().unwrap_or(&self.profiles[0]);
         let supported_options = radio_backends::supported_options(profile).to_wire_names();
@@ -550,6 +562,9 @@ impl SupervisorInner {
             "fastUnlock": self.config.fast_unlock,
             "coexPlan": self.config.coex_plan,
             "pinChannel": self.config.pin_channel,
+            "supportedWidths": self.channel_widths(),
+            "channelWidth": self.config.channel_widths.get(&profile.hardware_id()).copied()
+                .filter(|w|self.channel_widths().contains(w)).unwrap_or(0),
             "highThroughput": self.config.high_throughput,
             "dataPlaneAccel": self.config.data_plane_accel,
             "stationWifi6": self.config.station_wifi6,
@@ -629,6 +644,7 @@ impl Supervisor {
             caps: AdapterCapabilities::INTEL_DEFAULT,
             profiles,
             visible_panels: HashSet::new(),
+            radio_holds: HashSet::new(),
             tx_stall: TxStallDetector::new(),
             rx_deaf: RxDeafDetector::new(),
             passive_wake_gate: PassiveWakeGate::new(),
@@ -897,10 +913,24 @@ impl Supervisor {
             "client-quit" => {
                 s.config.paused_after_quit = true;
                 save = true;
+                s.radio_holds.remove(&id);
                 s.panel(id, false, now);
                 s.stop();
                 s.rt.quit_return = s.rt.stopping;
                 replies.push(json!({"event":"client-quit"}))
+            }
+            "hold-radio" => {
+                if on.unwrap_or(false) {
+                    s.radio_holds.insert(id);
+                    if s.effective_mode() == NetMode::OnDemand && s.rt.wanted {
+                        s.stop();
+                    } else {
+                        return replies;
+                    }
+                } else {
+                    s.radio_holds.remove(&id);
+                    return replies;
+                }
             }
             "stop" => s.stop(),
             "touch" => {
@@ -930,6 +960,7 @@ impl Supervisor {
                 let ble = cmd["fromBle"] == true;
                 if s.config.paused_after_quit
                     || s.config.mode == NetMode::Off
+                    || (s.effective_mode() == NetMode::OnDemand && !s.radio_holds.is_empty())
                     || !wake_can_start(
                         retry,
                         s.rt.hold,
@@ -1028,6 +1059,25 @@ impl Supervisor {
                     save = true
                 }
             }
+            "channel-width" => {
+                let Some(card) = s.active_profile.as_ref().map(|p| p.hardware_id()) else {return replies};
+                let Some(raw) = cmd["width"].as_i64() else {return replies};
+                let Ok(width) = i32::try_from(raw) else {return replies};
+                let allowed = s.channel_widths();
+                if cmd["card"] != card || allowed.is_empty()
+                    || (width != 0 && !allowed.contains(&width))
+                    || s.config.channel_widths.get(&card).copied().unwrap_or(0) == width
+                {
+                    return replies;
+                }
+                if width == 0 {
+                    s.config.channel_widths.remove(&card);
+                } else {
+                    s.config.channel_widths.insert(card, width);
+                }
+                save = true;
+                s.relaunch()
+            }
             "pin-channel" => {
                 let ch = match cmd["channel"].as_i64() {
                     Some(v @ (6 | 44 | 149)) => v as i32,
@@ -1082,6 +1132,7 @@ impl Supervisor {
     pub fn on_client_disconnect(&self, id: u64) {
         let mut s = self.lock();
         let now = Instant::now();
+        s.radio_holds.remove(&id);
         s.panel(id, false, now);
         if s.trial.is_some_and(|t| t.0 == id) {
             s.stop_trial(now);

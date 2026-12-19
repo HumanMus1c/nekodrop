@@ -231,6 +231,11 @@ impl Packer {
     }
 }
 
+/// Progress and TotalBytes describe file data, not CPIO/ZIP framing.
+pub fn payload_bytes(files: &[OutgoingFile]) -> u64 {
+    files.iter().map(|f| f.size).sum()
+}
+
 pub fn archive_bytes(files: &[OutgoingFile]) -> u64 {
     if needs_zip(files) {
         return zip::archive_length(files.iter().map(|f| (f.name.as_str(), f.size)));
@@ -703,7 +708,7 @@ pub async fn deliver(
         return Ok(Outcome::Declined);
     }
 
-    let total: u64 = files.iter().map(|f| f.size).sum();
+    let total = payload_bytes(files);
     log::info!(
         "accepted; sending {} file(s), {:.1} MB",
         files.len(),
@@ -732,11 +737,11 @@ pub async fn deliver(
     let mut wire_buf = Vec::with_capacity(block + flush + 1024);
     wire_buf.resize(HEADROOM, 0);
     let mut read_buf = vec![0u8; block];
-    let mut packed = packer.start(&mut wire_buf).map_err(broken)?;
+    packer.start(&mut wire_buf).map_err(broken)?;
+    let mut payload = 0u64;
 
     for file in files {
-        packed += packer.file(file, &mut wire_buf).map_err(broken)?;
-        watch.progress(packed);
+        packer.file(file, &mut wire_buf).map_err(broken)?;
 
         let mut f = tokio::fs::File::open(&file.path)
             .await
@@ -758,8 +763,9 @@ pub async fn deliver(
                 });
             }
             remaining -= n as u64;
-            packed += packer.data(&read_buf[..n], &mut wire_buf);
-            watch.progress(packed);
+            packer.data(&read_buf[..n], &mut wire_buf);
+            payload += n as u64;
+            watch.progress(payload);
             if wire_buf.len() >= HEADROOM + flush {
                 write_chunk(&mut conn, &mut wire_buf, watch).await?;
                 wire_buf.truncate(HEADROOM);
@@ -767,8 +773,7 @@ pub async fn deliver(
         }
     }
 
-    packed += packer.finish(&mut wire_buf).map_err(broken)?;
-    watch.progress(packed);
+    packer.finish(&mut wire_buf).map_err(broken)?;
     if wire_buf.len() > HEADROOM {
         write_chunk(&mut conn, &mut wire_buf, watch).await?;
     }
@@ -808,7 +813,7 @@ pub async fn deliver(
         return Ok(Outcome::Refused);
     }
     let secs = started.elapsed().as_secs_f64().max(0.001);
-    let mbs = packed as f64 / (1024.0 * 1024.0) / secs;
+    let mbs = payload as f64 / (1024.0 * 1024.0) / secs;
     log::info!("AirDrop TX bytes={} upload_ms={} ack_ms={} upload_MiB_s={:.1} total_MiB_s={:.1}",
         total, upload_elapsed.as_millis(), started.elapsed().saturating_sub(upload_elapsed).as_millis(),
         total as f64 / 1048576. / upload_elapsed.as_secs_f64().max(0.001), mbs);
@@ -930,6 +935,18 @@ mod tests {
         assert!(file_icon(None).is_none());
     }
 
+    #[test]
+    fn race_counts_file_bytes_without_cpio_records() {
+        let files = [OutgoingFile {
+            path: PathBuf::new(),
+            name: "nekorace-0123456789abcdef01234567.bin".into(),
+            size: nekodrop_transfer::sample::BYTES,
+            mtime: 1,
+        }];
+        assert_eq!(payload_bytes(&files), 1_000_000_000);
+        assert_eq!(archive_bytes(&files), 1_000_000_512);
+    }
+
     /// One file of 8 GiB turns the whole transfer into a ZIP, as Apple's sender does (#476).
     #[test]
     fn large_files_go_as_a_zip() {
@@ -940,7 +957,8 @@ mod tests {
         let large = [file("a", 3), file("b", 1 << 33)];
         let mut packer = Packer::new(&large);
         assert_eq!(packer.content_type(), "application/zip");
-        assert!(archive_bytes(&large) > (1 << 33) + 3);
+        assert_eq!(payload_bytes(&large), (1 << 33) + 3);
+        assert!(archive_bytes(&large) > payload_bytes(&large));
         let mut wire = Vec::new();
         let mut made = packer.start(&mut wire).unwrap();
         made += packer.file(&large[0], &mut wire).unwrap();

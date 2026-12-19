@@ -5,11 +5,11 @@ use super::*;
 use nekodrop_win_shell::chrome::{self, PixelRect};
 use std::rc::Rc;
 
-pub const WIFI: usize = ITEMS.len() - 1;
+pub const WIFI: usize = 10;
 pub const RAIL: f32 = 48.;
 pub const HOME: f32 = 420. + RAIL;
 pub const FULL: f32 = 728.;
-const ITEMS: [(&str, &str); 11] = [
+const ITEMS: [(&str, &str); 10] = [
     ("nav.home", "\u{e80f}"),
     ("set.tab.general", "\u{e713}"),
     ("set.tab.network", "\u{e774}"),
@@ -20,10 +20,9 @@ const ITEMS: [(&str, &str); 11] = [
     ("set.tab.hardware", "\u{e7f4}"),
     ("set.tab.updates", "\u{e946}"),
     ("set.tab.mcp", "\u{e945}"),
-    ("set.tab.race", "\u{e7c1}"),
 ];
 pub fn title(i: usize) -> String {
-    L::t(ITEMS[i + 1].0)
+    ITEMS.get(i+1).map(|v|L::t(v.0)).unwrap_or_default()
 }
 
 #[derive(Clone, Default)]
@@ -334,7 +333,6 @@ impl Ui {
         }
         self.nav.change = (old.is_some() && to.is_some())
             .then(|| (Instant::now(), if to > old { 1. } else { -1. }));
-        self.nav.hot = None;
         self.quick_popup = None;
         self.recv_popup = None;
         self.plugin_peer = None;
@@ -412,11 +410,11 @@ impl Ui {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if self.nav.tab==Some(9)&&self.state.race.is_null(){self.race_nav=Some(false);}
+        if self.nav.tab.is_some_and(|i|i>=apps::FIRST&&self.state.apps.page(i).is_none()){self.race_nav=Some(false);}
         if let Some(show)=self.race_nav.take(){
             let me=cx.weak_entity();
             w.defer(cx,move|win,cx|{
-                let _=me.update(cx,|s,cx|s.navigate(show.then_some(9),win,cx));
+                let _=me.update(cx,|s,cx|s.navigate(if show{s.state.apps.find(live::race::WORKER)}else{None},win,cx));
             });
         }
         let wide = self.nav.tab.is_some();
@@ -475,16 +473,17 @@ impl Ui {
         let text =
             ((rail - 80.) / 96.).clamp(0., 1.) * if self.nav.pages.is_some() { 1. } else { reveal };
         let show_mcp = self.demo || mcp::installed();
-        let show_race = !self.state.race.is_null();
-        let rows = 10. + (show_mcp as u8 as f32) + (show_race as u8 as f32);
+        let app_tabs: Vec<_> = self.state.apps.items().map(|(i,p)|(i+1,p.name.clone(),p.glyph())).collect();
+        let rows = 10. + (show_mcp as u8 as f32) + app_tabs.len() as f32;
+        let rail_height=height.max(88.+19.*rows);
         let step = ((height - 88.) / rows).clamp(19., 43.);
         let h = (step - 4.).clamp(18., 38.);
         let gap = ((height - 48. - rows * step) / 3.).clamp(0., 12.);
         let pos = |i: usize| {
             if i == 8 || i == WIFI + 1 {
-                height - 10. - if i == 8 { 2. } else { 1. } * step
+                rail_height - 10. - if i == 8 { 2. } else { 1. } * step
             } else {
-                50. + step * if i == 9 { 8. } else if i == 10 {8. + (show_mcp as u8 as f32)} else { i as f32 }
+                50. + step * if i == 9 { 8. } else if i > WIFI+1 {8. + (show_mcp as u8 as f32) + app_tabs.iter().position(|t|t.0==i).unwrap_or(0) as f32} else { i as f32 }
                     + if i >= 5 {
                         2. * gap
                     } else if i > 0 {
@@ -495,21 +494,21 @@ impl Ui {
             }
         };
         let current = self.nav.tab.map_or(0, |i| i + 1);
-        let y = motion::slide(w, cx, "rail-active", pos(current), self.still);
+        let y = motion::glide_to(w, cx, "rail-active", pos(current), self.still, 0.22);
         let mut offset = 0.;
         if let Some((start, dir)) = self.nav.change {
-            let t = (start.elapsed().as_secs_f32() / 0.30).min(1.);
+            let t = (start.elapsed().as_secs_f32() / 0.24).min(1.);
             if t < 1. && !self.still {
-                let eased = placement::bezier(t, (0.18, 0.65, 0.22, 1.));
-                offset = dir * 13. * (1. - eased);
+                let eased = placement::bezier(t, (0.16, 1., 0.3, 1.));
+                offset = dir * 10. * (1. - eased);
                 w.request_animation_frame()
             } else {
                 self.nav.change = None
             }
         }
         // Keep hit targets fixed while the active marker travels.
-        let trailing = motion::glide_to(w, cx, "rail-tail", pos(current), self.still, 0.24);
-        let length = (trailing - y).clamp(-10., 10.);
+        let trailing = motion::glide_to(w, cx, "rail-tail", pos(current), self.still, 0.28);
+        let length = (trailing - y).clamp(-12., 12.);
         let mut bar = div()
             .child(at(8., y, item_w, h).rounded(px(9.)).bg(rgb(TINT)))
             .child(
@@ -524,9 +523,11 @@ impl Ui {
             }
         }
         let mut hint = None;
-        for i in 0..=WIFI+1 {
-            if i == 9 && !show_mcp || i == 10 && !show_race {continue;}
-            let (label, glyph) = if i == WIFI + 1 {
+        for i in (0..ITEMS.len()).chain([WIFI+1]).chain(app_tabs.iter().map(|t|t.0)) {
+            if i == 9 && !show_mcp {continue;}
+            let (label, glyph) = if let Some((_,name,icon))=app_tabs.iter().find(|t|t.0==i){
+                (name.clone(),*icon)
+            } else if i == WIFI + 1 {
                 (wireless::title(&self.state.wifi).to_owned(), "\u{e701}")
             } else {
                 (L::t(ITEMS[i].0), ITEMS[i].1)
@@ -537,17 +538,21 @@ impl Ui {
                 w,
                 cx,
                 ("nav-icon", i),
-                if hot { 1. } else { 0. },
+                if hot && !sel { 1. } else { 0. },
                 self.still,
             );
             let lift = if self.still { 0. } else { t };
             let mut row = at(8., pos(i), item_w, h).rounded(px(9.)).overflow_hidden();
-            if !sel && t > 0. {
+            // Crossfade the hover fill out smoothly as the sliding active pill arrives
+            // instead of dropping it on the click frame before the pill gets here.
+            let covered = (1. - (y - pos(i)).abs() / h.max(1.)).clamp(0., 1.);
+            let hover_a = 0.68 * t * (1. - covered);
+            if hover_a > 0.005 {
                 row = row.child(
                     at(0., 0., item_w, h)
                         .rounded(px(9.))
                         .bg(rgb(PANEL))
-                        .opacity(0.76 * t),
+                        .opacity(hover_a),
                 )
             }
             row = row.child(icon(
@@ -583,10 +588,14 @@ impl Ui {
                         .opacity(((t - 0.85) / 0.15).min(1.)),
                 );
             }
-            let button = press(row, 94000 + i, cx, move |s, w, cx| {
-                s.navigate(i.checked_sub(1), w, cx)
-            })
-            .on_hover(cx.listener(move |s, on: &bool, _, cx| {
+            let button = row
+                .id(("control", 124000 + i))
+                .cursor_pointer()
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.navigate(i.checked_sub(1), w, cx);
+                    cx.notify()
+                }))
+                .on_hover(cx.listener(move |s, on: &bool, _, cx| {
                 if *on && s.nav.hot != Some(i) {
                     s.nav.hot = Some(i);
                 } else if !*on && s.nav.hot == Some(i) {
@@ -618,9 +627,10 @@ impl Ui {
             .bg(wash);
         if visible > 0. {
             root = root.child(plane.opacity(visible)).child(
-                at(rail - raw, 0., raw + 4., height)
-                    .opacity(visible)
-                    .child(bar),
+                at(rail - raw, 40., raw + 4., height-40.)
+                    .opacity(visible).id("app-rail").overflow_y_scroll()
+                    .child(div().relative().w_full().h(px(rail_height-40.)).flex_shrink_0()
+                        .child(at(0.,-40.,raw+4.,rail_height).child(bar))),
             );
         }
 

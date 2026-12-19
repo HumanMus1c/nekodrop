@@ -10,9 +10,18 @@ import sys
 from pathlib import Path
 
 
+def use_chinese():
+    lang = os.environ.get('NEKODROP_LANG')
+    if lang:
+        return lang.startswith('zh')
+    if sys.platform != 'win32':
+        return False
+    import ctypes
+    return ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x04
+
+
 def t(english, chinese):
-    lang = os.environ.get('NEKODROP_LANG', 'zh')
-    return chinese if lang.startswith('zh') else english
+    return chinese if use_chinese() else english
 
 
 class TransferError(Exception):

@@ -254,13 +254,31 @@ fn line(src: &mut impl Read) -> Result<String> {
 fn line_end(src: &mut impl Read) -> Result<bool> {
     Ok(line(src)?.is_empty())
 }
-fn unpack(job: &Job, f: fs::File, folder: &Path, size: u64) -> Result<Vec<String>> {
+fn is_olive_archive(name: &str) -> bool {
+    const SUFFIX: &str = "@olive.zip";
+    name.len() > SUFFIX.len()
+        && name[name.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
+}
+
+fn is_motion_file(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("mov"))
+}
+
+fn unpack_entries(
+    job: &Job,
+    f: &mut fs::File,
+    folder: &Path,
+    size: u64,
+    allow_olive: bool,
+    staged: &mut Vec<(AtomicTempFile, String)>,
+) -> Result<()> {
     let mut zip = ZipArchive::new(f)?;
     if zip.len() > 20000 {
         return Err("too many ZIP entries".into());
     }
-    fs::create_dir_all(folder)?;
-    let mut staged = Vec::new();
     let mut remaining = size;
     for i in 0..zip.len() {
         job.check()?;
@@ -279,6 +297,31 @@ fn unpack(job: &Job, f: fs::File, folder: &Path, size: u64) -> Result<Vec<String
             .into_owned();
         let len = entry.size();
         remaining = remaining.checked_sub(len).ok_or("unexpected ZIP size")?;
+        if allow_olive && is_olive_archive(&name) {
+            let mut inner = tempfile::tempfile()?;
+            copy(job, &mut entry, &mut inner, len, |_| {})?;
+            if entry.read(&mut [0u8; 1])? != 0 {
+                return Err("unexpected ZIP data".into());
+            }
+            inner.rewind()?;
+            if ZipArchive::new(&mut inner).is_ok() {
+                inner.rewind()?;
+                let mut inner_staged = Vec::new();
+                let inner_limit = len.saturating_mul(4).max(1024 * 1024);
+                unpack_entries(job, &mut inner, folder, inner_limit, false, &mut inner_staged)?;
+                if !inner_staged.is_empty() {
+                    // Place still images before motion clips so history/notifications pick the image first.
+                    inner_staged.sort_by_key(|(_, n)| is_motion_file(n));
+                    staged.extend(inner_staged);
+                    continue;
+                }
+            }
+            inner.rewind()?;
+            let mut temp = AtomicTempFile::new(folder, len, false)?;
+            copy(job, &mut inner, &mut temp, len, |_| {})?;
+            staged.push((temp, name));
+            continue;
+        }
         let mut temp = AtomicTempFile::new(folder, len, false)?;
         copy(job, &mut entry, &mut temp, len, |_| {})?;
         // Read to EOF to force the ZIP CRC check, including for empty entries.
@@ -287,6 +330,13 @@ fn unpack(job: &Job, f: fs::File, folder: &Path, size: u64) -> Result<Vec<String
         }
         staged.push((temp, name));
     }
+    Ok(())
+}
+
+fn unpack(job: &Job, mut f: fs::File, folder: &Path, size: u64) -> Result<Vec<String>> {
+    fs::create_dir_all(folder)?;
+    let mut staged = Vec::new();
+    unpack_entries(job, &mut f, folder, size, true, &mut staged)?;
     if staged.is_empty() {
         return Err("empty archive".into());
     }
@@ -761,4 +811,60 @@ fn download_bodies() {
     assert!(get("Content-Length: 5", b"neko", 9).is_err());
     assert_eq!(get("Connection: close", b"neko", 9).unwrap(), b"neko");
     assert!(get("Connection: close", b"neko", 3).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn unpack_olive_live_photo_archive() {
+    let mut inner_buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut inner = ZipWriter::new(&mut inner_buf);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        inner.start_file("IMG20261128113341.mp4", opts).unwrap();
+        inner.write_all(b"fake-mp4-data").unwrap();
+        inner.start_file("IMG20261128113341.jpg", opts).unwrap();
+        inner.write_all(b"fake-jpg-data").unwrap();
+        inner.finish().unwrap();
+    }
+    let inner_bytes = inner_buf.into_inner();
+
+    let mut outer_file = tempfile::tempfile().unwrap();
+    {
+        let mut outer = ZipWriter::new(&mut outer_file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        outer
+            .start_file("314b5e7c-78b3-40fb-8720-9e924ae21ec4@olive.zip", opts)
+            .unwrap();
+        outer.write_all(&inner_bytes).unwrap();
+        outer.finish().unwrap();
+    }
+    outer_file.rewind().unwrap();
+
+    let dest = tempfile::tempdir().unwrap();
+    let names = unpack(
+        &Job::default(),
+        outer_file,
+        dest.path(),
+        inner_bytes.len() as u64 + 1024,
+    )
+    .unwrap();
+    assert_eq!(
+        names,
+        vec![
+            "IMG20261128113341.jpg".to_string(),
+            "IMG20261128113341.mp4".to_string()
+        ]
+    );
+    assert_eq!(
+        fs::read(dest.path().join("IMG20261128113341.jpg")).unwrap(),
+        b"fake-jpg-data"
+    );
+    assert_eq!(
+        fs::read(dest.path().join("IMG20261128113341.mp4")).unwrap(),
+        b"fake-mp4-data"
+    );
+    assert!(!dest
+        .path()
+        .join("314b5e7c-78b3-40fb-8720-9e924ae21ec4@olive.zip")
+        .exists());
 }

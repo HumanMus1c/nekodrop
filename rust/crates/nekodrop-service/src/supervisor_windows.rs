@@ -10,10 +10,42 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
 };
+/// High enough that Wintun's default automatic metric (5) cannot hijack IPv4/IPv6
+/// multicast routes and break Bonjour/mDNSResponder; AirDrop binds awdl0 explicitly.
+const AWDL_METRIC: u32 = 9999;
+
+fn awdl_metric_args(family: &str, name: &str) -> [String; 6] {
+    [
+        "interface".into(),
+        family.into(),
+        "set".into(),
+        "interface".into(),
+        name.into(),
+        format!("metric={AWDL_METRIC}"),
+    ]
+}
+
+fn set_awdl_metric(name: &str) -> std::result::Result<(), String> {
+    let netsh = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+        .join(r"System32\netsh.exe");
+    let mut errors = Vec::new();
+    for family in ["ipv4", "ipv6"] {
+        let mut cmd = std::process::Command::new(&netsh);
+        cmd.args(awdl_metric_args(family, name));
+        if let Err(e) = storage::run(cmd, 10) {
+            errors.push(format!("{family}: {e}"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
 #[derive(Default)]
 struct Children {
     radio: Option<DaemonChild>,
@@ -28,6 +60,7 @@ pub struct WindowsHardwareBackend {
     sender: mpsc::SyncSender<Output>,
     receiver: Mutex<mpsc::Receiver<Output>>,
     scanning: Arc<AtomicBool>,
+    awdl_gen: Arc<AtomicU64>,
     initialized: AtomicBool,
 }
 fn block<T>(f: impl std::future::Future<Output = T>) -> T {
@@ -49,6 +82,7 @@ impl WindowsHardwareBackend {
             sender,
             receiver: Mutex::new(receiver),
             scanning: Default::default(),
+            awdl_gen: Default::default(),
             initialized: AtomicBool::new(false),
         }
     }
@@ -354,7 +388,7 @@ impl HardwareBackend for WindowsHardwareBackend {
         use crate::card_catalog::ChipKind;
         if matches!(
             c.profile.chip,
-            ChipKind::Rtl8852 | ChipKind::Rtl8852Usb | ChipKind::Plugin
+            ChipKind::Rtl8852 | ChipKind::Rtl8821 | ChipKind::Rtl8852Usb | ChipKind::Plugin
         ) {
             return Ok(());
         }
@@ -410,9 +444,48 @@ impl HardwareBackend for WindowsHardwareBackend {
             args.extend(["-a".into(), runner::stable_awdl_mac().into()])
         }
         self.children.lock().unwrap_or_else(|e| e.into_inner()).awdl = Some(self.spawn(&exe, args, g, false)?);
+        let token = self.awdl_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let awdl_gen = self.awdl_gen.clone();
+        let tx = self.sender.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            std::thread::sleep(Duration::from_millis(300));
+            let mut attempts = 0u32;
+            while awdl_gen.load(Ordering::Acquire) == token {
+                if let Some(name) = tap_net::awdl_adapter_name() {
+                    attempts += 1;
+                    let final_attempt = attempts >= 5 || started.elapsed() >= Duration::from_secs(30);
+                    match set_awdl_metric(&name) {
+                        Ok(()) => return,
+                        Err(why) if final_attempt => {
+                            if awdl_gen.load(Ordering::Acquire) == token {
+                                let _ = tx.try_send(Output {
+                                    generation: g,
+                                    radio: false,
+                                    line: format!("could not set {name} metric={AWDL_METRIC}: {why}"),
+                                });
+                            }
+                            return;
+                        }
+                        Err(_) => {}
+                    }
+                } else if started.elapsed() >= Duration::from_secs(30) {
+                    if awdl_gen.load(Ordering::Acquire) == token {
+                        let _ = tx.try_send(Output {
+                            generation: g,
+                            radio: false,
+                            line: "could not find awdl0 adapter to set metric".into(),
+                        });
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
         Ok(())
     }
     fn stop(&self, t: ChipTraits, only: bool) -> bool {
+        self.awdl_gen.fetch_add(1, Ordering::AcqRel);
         let mut children = self.children.lock().unwrap_or_else(|e| e.into_inner());
         let awdl = children.awdl.take();
         let radio = if only { None } else { children.radio.take() };
@@ -465,5 +538,22 @@ impl HardwareBackend for WindowsHardwareBackend {
             .try_iter()
             .take(4096)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn awdl_metric_args_format_ipv4_and_ipv6() {
+        assert_eq!(
+            awdl_metric_args("ipv4", "awdl0"),
+            ["interface", "ipv4", "set", "interface", "awdl0", "metric=9999"]
+        );
+        assert_eq!(
+            awdl_metric_args("ipv6", "awdl0"),
+            ["interface", "ipv6", "set", "interface", "awdl0", "metric=9999"]
+        );
     }
 }

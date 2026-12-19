@@ -2,7 +2,7 @@
 //! Plugin installation, update, removal, and per-user cleanup (`--plugin-op`).
 //! Mirrors `app/NekoDrop.Core/Modules/PluginInstaller.cs` and `ModuleCleanup`.
 
-use crate::modules::{save_enabled_modules, ModuleSettingsStore};
+use crate::modules::{load_enabled_modules, save_enabled_modules, ModuleSettingsStore, Modules};
 use crate::platform_hooks::{DpapiCipher, PluginPlatformHooks, APP_VERSION};
 use crate::store::StoreCatalog;
 use crate::updater::NumericVersion;
@@ -100,7 +100,7 @@ impl PluginInstaller {
                     e
                 }
             },
-            [op, list] if op == "modules" => match Self::set_modules(list, app_dir) {
+            [op, list] if op == "modules" => match Self::set_modules(list, app_dir, hooks) {
                 Ok(msg) => msg,
                 Err(e) => {
                     code = 1;
@@ -273,14 +273,50 @@ impl PluginInstaller {
         Ok(format!("removed {id}"))
     }
 
-    fn set_modules(list: &str, app_dir: &Path) -> Result<String, String> {
+    fn set_modules(
+        list: &str,
+        app_dir: &Path,
+        hooks: &dyn PluginPlatformHooks,
+    ) -> Result<String, String> {
         let chosen: Vec<&str> = list
             .split([',', ';', ' '])
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .collect();
-        let ordered = save_enabled_modules(&app_dir.join("modules.json"), &chosen)
-            .map_err(|e| format!("write modules.json: {e}"))?;
+        let path = app_dir.join("modules.json");
+        let old = load_enabled_modules(&path);
+        let had_plus = old.has(Modules::APPLE_ID_PLUS);
+        let install_plus = chosen
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(Modules::APPLE_ID_PLUS));
+        if install_plus && !had_plus {
+            hooks.apple_id_plus_trust(app_dir, true)?;
+        }
+        let ordered = match save_enabled_modules(&path, &chosen) {
+            Ok(v) => v,
+            Err(e) => {
+                if install_plus && !had_plus {
+                    hooks
+                        .apple_id_plus_trust(app_dir, false)
+                        .map_err(|rollback| {
+                            format!("write modules.json: {e}; rollback: {rollback}")
+                        })?;
+                }
+                return Err(format!("write modules.json: {e}"));
+            }
+        };
+        if had_plus && !install_plus {
+            if let Err(e) = hooks.apple_id_plus_trust(app_dir, false) {
+                let previous: Vec<_> = Modules::ALL
+                    .iter()
+                    .copied()
+                    .filter(|id| old.has(id))
+                    .collect();
+                save_enabled_modules(&path, &previous)
+                    .map_err(|rollback| format!("{e}; restore module selection: {rollback}"))?;
+                return Err(e);
+            }
+        }
         Ok(format!("modules: {}", ordered.join(",")))
     }
 
@@ -562,6 +598,53 @@ mod tests {
         fn teardown_plugin(&self, module_id: &str) {
             self.teardowns.lock().unwrap().push(module_id.to_string());
         }
+    }
+
+    #[test]
+    fn apple_id_plus_module_changes_track_root_trust_and_roll_back_on_error() {
+        struct Trust {
+            calls: Mutex<Vec<bool>>,
+            reject: Option<bool>,
+        }
+        impl PluginPlatformHooks for Trust {
+            fn setup_plugin(&self, _: &PluginManifest, _: &Path) -> Result<(), String> {
+                Ok(())
+            }
+            fn teardown_plugin(&self, _: &str) {}
+            fn apple_id_plus_trust(&self, _: &Path, install: bool) -> Result<(), String> {
+                self.calls.lock().unwrap().push(install);
+                if self.reject == Some(install) {
+                    Err("mock trust failure".into())
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("modules.json");
+        let set = |ids, hooks: &Trust| PluginInstaller::set_modules(ids, dir.path(), hooks);
+        let fail_install = Trust {
+            calls: Mutex::default(),
+            reject: Some(true),
+        };
+        assert!(set("radar,appleidplus", &fail_install).is_err());
+        assert!(!load_enabled_modules(&path).has(Modules::APPLE_ID_PLUS));
+        let ok = Trust {
+            calls: Mutex::default(),
+            reject: None,
+        };
+        set("radar,appleidplus", &ok).unwrap();
+        set("radar,appleidplus", &ok).unwrap();
+        assert!(load_enabled_modules(&path).has(Modules::APPLE_ID_PLUS));
+        let fail_remove = Trust {
+            calls: Mutex::default(),
+            reject: Some(false),
+        };
+        assert!(set("radar", &fail_remove).is_err());
+        assert!(load_enabled_modules(&path).has(Modules::APPLE_ID_PLUS));
+        set("radar", &ok).unwrap();
+        assert!(!load_enabled_modules(&path).has(Modules::APPLE_ID_PLUS));
+        assert_eq!(*ok.calls.lock().unwrap(), [true, false]);
     }
 
     fn build_test_nekoplugin(path: &Path, id: &str, version: &str) -> String {

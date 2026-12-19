@@ -127,8 +127,24 @@ def main():
 
         for n, (files, extra) in enumerate([([small], {}), ([big], {'icon': icon})], 1):
             sender.do(do='send', id=f't{n}', peer=peer['id'] if n == 1 else target, files=[str(f) for f in files], **extra)
-            sender.wait(lambda e, n=n: e.get('event') == 'send' and e.get('id') == f't{n}' and e.get('state') == 'sent',
-                        f'send t{n} sent')
+            expected = sum(f.stat().st_size for f in files)
+            previous = 0
+            while True:
+                event = sender.wait(lambda e, n=n: e.get('event') == 'send' and e.get('id') == f't{n}',
+                                    f'send t{n} progress')
+                state = event.get('state')
+                if state in ('failed', 'declined', 'cancelled'):
+                    raise SystemExit(f'send t{n} ended: {event}')
+                if state not in ('sending', 'finishing', 'sent'):
+                    continue
+                done = event['done']
+                if event['total'] != expected or not previous <= done <= expected:
+                    raise SystemExit(f'send t{n} expected {expected} file bytes, got {event}')
+                previous = done
+                if state == 'sent':
+                    if done != expected:
+                        raise SystemExit(f'send t{n} incomplete: {done}/{expected}')
+                    break
             stored = receiver.wait(lambda e: e.get('event') == 'stored', 'stored')
             folder = Path(stored['folder'])
             for f, name in zip(files, stored['names']):

@@ -269,7 +269,7 @@ impl Incoming {
             *said = Some(now);
         }
         let total = *acc.total.lock().unwrap_or_else(|e| e.into_inner());
-        // The archive is a little longer than the files in it.
+        // A peer may advertise a smaller estimate than the extracted payload.
         let shown = total.map_or(done, |t| done.min(t));
         self.events.say("incoming", json!({"id": acc.key, "done": shown, "total": total, "peer": acc.addr(), "address": acc.addr()}));
     }

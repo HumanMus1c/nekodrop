@@ -72,7 +72,7 @@ The card is really driven by one of five C/C++ user-mode programs (radios), chos
 | `iwxradio` | `nekodrop-radio.exe` | Intel AX200 / AX201 / AX210 / AX211 / AX411 / AX203 / 9560, BE200 / BE201 (`A840` / `7740` FM) / BE211 (Panther Lake, experimental) | Port of the OpenBSD / itlwm `iwx` driver (ForbiddenItlwm) |
 | `mtradio` | `nekodrop-radio-mt.exe` | MediaTek MT7902, MT7925 / AMD RZ717, MT7927 / AMD RZ738 | Linux `mt76` ported to user mode |
 | `mtkradio` | `nekodrop-radio-mtk.exe` | MediaTek MT7922 / AMD RZ616, MT7921 / AMD RZ608, MT7920 | Linux `mt76` ported to user mode |
-| `devourer` | `nekodrop-radio-rtl.exe` | Realtek PCIe (RTL8852CE, RTL8852BE, RTL8822CE) and USB (RTL8832CU / RTL8852CU, RTL8821CU) | Based on winawdl / devourer |
+| `devourer` | `nekodrop-radio-rtl.exe` | Realtek PCIe (RTL8852CE, RTL8852BE, RTL8822CE, RTL8821CE) and USB (RTL8832CU / RTL8852CU, RTL8821CU) | Based on winawdl / devourer |
 | `rtw89radio` | `nekodrop-radio-rtw89.exe` | Realtek RTL8922AE, RTL8922AE-VS (`10EC:892B`, experimental) | Linux `rtw89` ported to user mode |
 
 The radio loads the card's firmware, exchanges data with the card through user-mode DMA (PCIe / CNVi) or WinUSB (USB), and on capable cards runs two "interfaces" at once:

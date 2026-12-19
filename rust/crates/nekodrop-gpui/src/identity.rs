@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
 use input::Edit;
-use nekodrop_win_shell::chrome;
 use nekodrop_core::l10n::L;
+use nekodrop_win_shell::chrome;
 use serde_json::{Value, json};
 #[derive(Clone, Default)]
 pub struct Profile {
     pub updates_expanded: bool,
-    pub general:general::General,
-    pub advanced_headers:bool,
-    pub network:network::Preferences,
-    pub hardware:hardware::Options,
+    pub general: general::General,
+    pub advanced_headers: bool,
+    pub network: network::Preferences,
+    pub hardware: hardware::Options,
     pub headers: Option<[Entity<Edit>; 2]>,
     pub initial_headers: Option<[String; 2]>,
+    pub app_password: Option<Entity<Edit>>,
     pub identity: Value,
     pub xiaomi: Value,
     pub installed: Value,
@@ -21,22 +22,27 @@ pub struct Profile {
     pub message: String,
 }
 fn plus_installed(modules: &Value) -> bool {
-    modules.as_array().is_some_and(|ids|
-        ids.iter().any(|id| id == nekodrop_core::modules::Modules::APPLE_ID_PLUS))
+    modules.as_array().is_some_and(|ids| {
+        ids.iter()
+            .any(|id| id == nekodrop_core::modules::Modules::APPLE_ID_PLUS)
+    })
 }
 
 impl Ui {
     pub fn profile_init(&mut self, cx: &mut Context<Self>) {
         if self.demo {
-            self.prefs.installed=json!({"modules":["themes","dragfloat","finder","radar","list","grid","quickshare","huaweishare","xiaomi","localsend","mta","mtav1","relay"]});
+            self.prefs.installed = json!({"modules":["themes","dragfloat","finder","radar","list","grid","quickshare","huaweishare","xiaomi","localsend","mta","mtav1","relay"]});
         }
-        self.prefs.general.focus=Some(cx.focus_handle());
-        if self.tab==6{self.fetch_cards()}
+        self.prefs.general.focus = Some(cx.focus_handle());
+        if self.tab == 6 {
+            self.fetch_cards()
+        }
         self.prefs.shop.source = Some(Edit::make(cx, String::new(), false));
         self.prefs.headers = Some([
             Edit::make(cx, self.state.client_info.clone(), false),
             Edit::make(cx, self.state.user_agent.clone(), false),
         ]);
+        self.prefs.app_password = Some(Edit::make(cx, String::new(), true));
         self.read_existing(cx);
     }
     pub fn read_existing(&self, cx: &mut Context<Self>) {
@@ -75,7 +81,7 @@ impl Ui {
             return;
         }
         self.prefs.busy = true;
-        self.prefs.message = "正在处理…".into();
+        self.prefs.message = L::t("prefs.working");
         let reset_plus = name == "set_builtin_modules"
             && plus_installed(&args["modules"]) != plus_installed(&self.prefs.installed["modules"]);
         cx.spawn(async move |weak, cx| {
@@ -116,19 +122,38 @@ impl Ui {
                                 // The settings draft stays open across module changes.
                                 // Do not carry a previous Plus choice into a reinstall.
                                 if reset_plus {
-                                    if let Some(on) = ui.options.get_mut(preferences::PLUS_OPTION) {
-                                        *on = false;
+                                    for index in [
+                                        preferences::PLUS_OPTION,
+                                        preferences::PLUS_NO_FALLBACK_OPTION,
+                                        preferences::PLUS_APP_PASSWORD_OPTION,
+                                    ] {
+                                        if let Some(on) = ui.options.get_mut(index) {
+                                            *on = false;
+                                        }
                                     }
                                 }
                                 ui.prefs.shop.pending = None;
-                                "模块已应用，视图已刷新。其他模块可能需要重启。".to_owned()
+                                L::t("store.modulesApplied")
                             }
                             "appleid_sign_out" => {
                                 if let Some(on) = ui.options.get_mut(10) {
                                     *on = false;
                                 }
                                 ui.contacts = false;
-                                "已删除本机身份".into()
+                                L::t("aid.removedLocal")
+                            }
+                            "appleid_refresh" if v["contactsError"].is_string() => {
+                                v["contactsError"].as_str().unwrap_or_default().to_owned()
+                            }
+                            "appleid_save_app_password" | "appleid_clear_app_password" => {
+                                if let Some(field) = ui.prefs.app_password.as_ref() {
+                                    field.update(cx, |edit, _| edit.reset(String::new()));
+                                }
+                                if name == "appleid_save_app_password" {
+                                    L::t("prefs.done")
+                                } else {
+                                    String::new()
+                                }
                             }
                             "appleid_import_contacts_vcf" => {
                                 let count = v.as_u64().unwrap_or_default();
@@ -139,7 +164,10 @@ impl Ui {
                                 let path = v.as_str().unwrap_or_default();
                                 L::f("aid.logExported", &[&path])
                             }
-                            _ => v.as_str().unwrap_or("操作完成").to_owned(),
+                            _ => v
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| L::t("prefs.done")),
                         };
                         if name != "fetch_store_catalog" {
                             if matches!(
@@ -166,23 +194,115 @@ impl Ui {
         let p = &self.prefs.identity;
         let signed = p["signedIn"] == true;
         let enabled = self.options.get(10).copied().unwrap_or(false);
-        let mut top=16.;
-        let mut d=div().relative().w_full();
-        let mut account=forms::Group::new();
-        let y=account.row(cx,format!("{}  ·  {}",L::t("aid.on"),L::t("aid.experimental")),L::t("aid.onHint"),40.,false);
-        account.child(self.switch(10,y-10.,cx));
+        let mut top = 16.;
+        let mut d = div().relative().w_full();
+        let mut account = forms::Group::new();
+        let y = account.row(
+            cx,
+            format!("{}  ·  {}", L::t("aid.on"), L::t("aid.experimental")),
+            L::t("aid.onHint"),
+            40.,
+            false,
+        );
+        account.child(self.switch(10, y - 10., cx));
         if enabled && plus_installed(&self.prefs.installed["modules"]) {
-            let y = account.row(cx, L::t("store.item.appleidplus"), L::t("store.item.appleidplus.hint"), 40., true);
+            let y = account.row(
+                cx,
+                L::t("store.item.appleidplus"),
+                L::t("store.item.appleidplus.hint"),
+                40.,
+                true,
+            );
             account.child(self.switch(preferences::PLUS_OPTION, y - 10., cx));
+            if p["plusEnabled"] == true {
+                for (index, title, hint) in [
+                    (
+                        preferences::PLUS_NO_FALLBACK_OPTION,
+                        "aid.plusNoFallback",
+                        "aid.plusNoFallbackHint",
+                    ),
+                    (
+                        preferences::PLUS_APP_PASSWORD_OPTION,
+                        "aid.plusContactAuth",
+                        "aid.plusContactAuthHint",
+                    ),
+                ] {
+                    let y = account.row(cx, L::t(title), L::t(hint), 40., true);
+                    account.child(self.switch(index, y - 10., cx));
+                }
+            }
         }
-        d=account.place(d,&mut top);
-        if !enabled { return d.h(px(top)); }
-        let mut who=forms::Group::new().title(L::t("aid.who"));
-        for (i,key) in ["aid.everyone","aid.contacts"].into_iter().enumerate(){
-            who.choice(L::t(key),L::t(&format!("{key}Hint")),(i==1)==self.contacts,i==1&&!signed,1800+i,cx,move|s,_,_|s.contacts=i==1);
+        d = account.place(d, &mut top);
+        if !enabled {
+            return d.h(px(top));
         }
-        who.height+=4.;
-        d=who.place(d,&mut top);
+        if plus_installed(&self.prefs.installed["modules"])
+            && p["plusEnabled"] == true
+            && p["plusAppPasswordContacts"] == true
+        {
+            let saved = p["plusHasAppPassword"] == true;
+            let hint = forms::wrap_hint(
+                cx,
+                L::t(if saved {
+                    "aid.plusContactKeySaved"
+                } else {
+                    "aid.plusContactKeyHint"
+                }),
+                488.,
+            );
+            let lines = forms::height(cx, &hint, 488.);
+            let row_y = top + 30. + lines + 8.;
+            let panel_h = 30. + lines + 8. + 32. + 14.;
+            d = d
+                .child(forms::surface(top, panel_h))
+                .child(strong(txt(
+                    32.,
+                    top + 16.,
+                    488.,
+                    L::t("aid.plusContactKey"),
+                    13.,
+                    INK,
+                )))
+                .child(forms::note(32., top + 30., 488., lines + 2., hint));
+            if let Some(field) = self.prefs.app_password.as_ref() {
+                d = d.child(at(32., row_y, 310., 32.).child(field.clone()));
+            }
+            let save = button(350., row_y, 76., 32., L::t("aid.plusContactKeySave"), true);
+            d = d.child(click(save, 1845, cx, move |ui, _, cx| {
+                let password = ui
+                    .prefs
+                    .app_password
+                    .as_ref()
+                    .map(|field| field.read(cx).text.trim().to_owned())
+                    .unwrap_or_default();
+                ui.perform(
+                    "appleid_save_app_password",
+                    json!({"password": password}),
+                    cx,
+                );
+            }));
+            if saved {
+                let clear = button(434., row_y, 76., 32., L::t("aid.plusContactKeyClear"), false);
+                d = d.child(click(clear, 1846, cx, move |ui, _, cx| {
+                    ui.perform("appleid_clear_app_password", Value::Null, cx);
+                }));
+            }
+            top += panel_h + forms::GAP;
+        }
+        let mut who = forms::Group::new().title(L::t("aid.who"));
+        for (i, key) in ["aid.everyone", "aid.contacts"].into_iter().enumerate() {
+            who.choice(
+                L::t(key),
+                L::t(&format!("{key}Hint")),
+                (i == 1) == self.contacts,
+                i == 1 && !signed,
+                1800 + i,
+                cx,
+                move |s, _, _| s.contacts = i == 1,
+            );
+        }
+        who.height += 4.;
+        d = who.place(d, &mut top);
         let summary = if signed {
             let mut summary = if let Some(who) = p["email"].as_str().filter(|s| !s.is_empty()) {
                 L::f("aid.signedIn", &[&who])
@@ -197,25 +317,33 @@ impl Ui {
             let count = p["contactsCount"].as_u64().unwrap_or_default();
             summary.push_str(&L::f("aid.contactCount", &[&count]));
             summary
-        } else if p["name"]=="appleid" {
+        } else if p["name"] == "appleid" {
             L::t("aid.pending")
         } else {
             L::t("aid.none")
         };
-        let lines=forms::height(cx,&summary,488.);
-        d=d.child(forms::surface(top,136.+lines))
-            .child(strong(txt(32.,top+24.,460.,L::t("aid.identity"),13.,INK)))
-            .child(forms::note(32.,top+36.,488.,lines,summary));
-        let buttons=top+48.+lines;
-        top+=136.+lines+forms::GAP;
+        let lines = forms::height(cx, &summary, 488.);
+        d = d
+            .child(forms::surface(top, 136. + lines))
+            .child(strong(txt(
+                32.,
+                top + 24.,
+                460.,
+                L::t("aid.identity"),
+                13.,
+                INK,
+            )))
+            .child(forms::note(32., top + 36., 488., lines, summary));
+        let buttons = top + 48. + lines;
+        top += 136. + lines + forms::GAP;
         for (i, (x, y, width, t)) in [
             (31., buttons, 155., L::t("aid.signInButton")),
             (194., buttons, 155., L::t("aid.importMac")),
             (357., buttons, 164., L::t("aid.importContacts")),
-            (31., buttons+40., 134., L::t("aid.exportLog")),
-            (175., buttons+40., 118., L::t("aid.signOut")),
-            (303., buttons+40., 110., "刷新身份".to_string()),
-            (423., buttons+40., 98., "重置 ADI".to_string()),
+            (31., buttons + 40., 134., L::t("aid.exportLog")),
+            (175., buttons + 40., 118., L::t("aid.signOut")),
+            (303., buttons + 40., 110., L::t("aid.refresh")),
+            (423., buttons + 40., 98., L::t("aid.resetAdi")),
         ]
         .into_iter()
         .enumerate()
@@ -225,13 +353,17 @@ impl Ui {
             } else {
                 center(x + width / 2., y + 16., width, t, 12., SUB)
             };
-            if self.prefs.busy || (i==2 && !signed) || (i==4 && !signed && p["hasLocalState"]!=true)
-                || (i==5 && p["name"]!="appleid") || (i == 0 && signed) {
+            if self.prefs.busy
+                || (i == 2 && !signed)
+                || (i == 4 && !signed && p["hasLocalState"] != true)
+                || (i == 5 && p["name"] != "appleid")
+                || (i == 0 && signed)
+            {
                 d = d.child(b.opacity(0.45));
                 continue;
             }
             d = d.child(click(b, 1820 + i, cx, move |ui, w, cx| match i {
-                0 | 1 => ui.open_login(i == 1, w, cx),
+                0 | 1 => ui.open_login(i == 1, false, w, cx),
                 2 => ui.perform("appleid_import_contacts_vcf", Value::Null, cx),
                 3 => ui.perform("appleid_export_log", Value::Null, cx),
                 4 => confirm::open(
@@ -241,46 +373,75 @@ impl Ui {
                     L::t("aid.signOut"),
                     |ui, cx| ui.perform("appleid_sign_out", Value::Null, cx),
                 ),
+                5 if ui.prefs.identity["plusEnabled"] == true
+                    && ui.prefs.identity["plusAppPasswordContacts"] == true =>
+                {
+                    if ui.prefs.identity["plusHasAppPassword"] == true {
+                        ui.perform("appleid_refresh", Value::Null, cx)
+                    } else {
+                        ui.open_login(false, true, w, cx)
+                    }
+                }
                 5 => ui.perform("appleid_refresh", Value::Null, cx),
                 6 => confirm::open(
                     cx,
                     w,
-                    "重置此电脑的 Apple ADI 数据？此操作会影响其他使用它的 Apple 应用。",
+                    L::t("aid.resetAdiAsk"),
                     L::t("dialog.confirm"),
                     |ui, cx| ui.perform("appleid_reset_adi", Value::Null, cx),
                 ),
                 _ => {}
             }));
         }
-        let expanded=self.prefs.advanced_headers;
-        let hint=L::t("aid.headersHint");
-        let detail=forms::height(cx,&hint,488.);
-        let h=if expanded {204.+detail}else{52.};
-        d=d.child(forms::surface(top,h))
-            .child(click(at(16.,top,520.,52.).rounded(px(8.))
-                .child(txt(16.,26.,456.,L::t("aid.headers"),13.,INK))
-                .child(icon(488.,26.,if expanded{"\u{e70e}"}else{"\u{e70d}"},10.,SUB)),
-                1840,cx,move|s,_,_|s.prefs.advanced_headers=!expanded));
-        if expanded{
-            d=d.child(forms::note(32.,top+48.,488.,detail,hint));
-            if let Some(fields)=&self.prefs.headers{
-                for (i,t) in ["Client Info (X-MMe-Client-Info)", "User Agent"].into_iter().enumerate(){
-                    let y=top+detail+68.+i as f32*64.;
-                    d=d.child(txt(32.,y,470.,t,12.,SUB))
-                        .child(at(32.,y+12.,488.,32.).child(fields[i].clone()));
+        let expanded = self.prefs.advanced_headers;
+        let hint = L::t("aid.headersHint");
+        let detail = forms::height(cx, &hint, 488.);
+        let h = if expanded { 204. + detail } else { 52. };
+        d = d.child(forms::surface(top, h)).child(click(
+            at(16., top, 520., 52.)
+                .rounded(px(8.))
+                .child(txt(16., 26., 456., L::t("aid.headers"), 13., INK))
+                .child(icon(
+                    488.,
+                    26.,
+                    if expanded { "\u{e70e}" } else { "\u{e70d}" },
+                    10.,
+                    SUB,
+                )),
+            1840,
+            cx,
+            move |s, _, _| s.prefs.advanced_headers = !expanded,
+        ));
+        if expanded {
+            d = d.child(forms::note(32., top + 48., 488., detail, hint));
+            if let Some(fields) = &self.prefs.headers {
+                for (i, t) in ["Client Info (X-MMe-Client-Info)", "User Agent"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let y = top + detail + 68. + i as f32 * 64.;
+                    d = d
+                        .child(txt(32., y, 470., t, 12., SUB))
+                        .child(at(32., y + 12., 488., 32.).child(fields[i].clone()));
                 }
             }
         }
-        top+=h+forms::GAP;
-        for key in ["aid.howAppleId","aid.howMac"] {
-            let text=L::t(key);
-            let h=forms::height(cx,&text,488.);
-            d=d.child(forms::note(32.,top+8.,488.,h,text));
-            top+=h+12.;
+        top += h + forms::GAP;
+        for key in ["aid.howAppleId", "aid.howMac"] {
+            let text = L::t(key);
+            let h = forms::height(cx, &text, 488.);
+            d = d.child(forms::note(32., top + 8., 488., h, text));
+            top += h + 12.;
         }
-        d.h(px(top+12.))
+        d.h(px(top + 12.))
     }
-    fn open_login(&self, mac: bool, owner: &mut Window, cx: &mut Context<Self>) {
+    fn open_login(
+        &self,
+        mac: bool,
+        app_password: bool,
+        owner: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(live) = self.live.clone() else {
             return;
         };
@@ -304,8 +465,10 @@ impl Ui {
                 {
                     placement::place(win, rect);
                 }
-                placement::install_caption(win,false,false);
-                let title = if mac {
+                placement::install_caption(win, false, false);
+                let title = if app_password {
+                    L::t("aid.plusContactAuth")
+                } else if mac {
                     L::t("aid.macTitle")
                 } else {
                     L::t("aid.signInTitle")
@@ -317,11 +480,16 @@ impl Ui {
                         Edit::make(cx, String::new(), true),
                         Edit::make(cx, String::new(), false),
                     ];
-                    fields[0].read(cx).focus.as_ref().unwrap().focus(win);
+                    fields[usize::from(app_password)]
+                        .read(cx)
+                        .focus
+                        .as_ref()
+                        .unwrap()
+                        .focus(win);
                     cx.on_release(move |s: &mut Login, cx| {
                         s.task.take();
                         chrome::set_owner_enabled(handle, true);
-                        if !mac {
+                        if !mac && !app_password {
                             let l = s.live.clone();
                             cx.spawn(async move |_| {
                                 let _ = l.request("appleid_cancel", Value::Null).await;
@@ -335,6 +503,7 @@ impl Ui {
                         live,
                         fields,
                         mac,
+                        app_password,
                         code: false,
                         status: String::new(),
                         error: false,
@@ -369,6 +538,7 @@ struct Login {
     live: live::Live,
     fields: [Entity<Edit>; 3],
     mac: bool,
+    app_password: bool,
     code: bool,
     status: String,
     error: bool,
@@ -381,9 +551,9 @@ impl Login {
         }
         self.error = false;
         self.status = match name {
-            "mac_import_scan" => "正在查找导出文件…".to_owned(),
-            "mac_import_apply" => "正在导入…".to_owned(),
-            "appleid_export_log" => "正在导出…".to_owned(),
+            "mac_import_scan" => L::t("aid.macScanning"),
+            "mac_import_apply" => L::t("aid.importing"),
+            "appleid_export_log" => L::t("aid.exporting"),
             _ => L::t("aid.working"),
         };
         let live = self.live.clone();
@@ -407,6 +577,11 @@ impl Login {
                     }
                     Ok(v) if name == "appleid_export_log" => {
                         s.status = v.as_str().unwrap_or_default().to_owned()
+                    }
+                    Ok(v) if s.app_password && v["contactsError"].is_string() => {
+                        s.status = v["contactsError"].as_str().unwrap_or_default().to_owned();
+                        s.error = true;
+                        let _ = s.parent.update(cx, |ui, cx| ui.read_existing(cx));
                     }
                     Ok(v) if v["phase"] == "needs_2fa" => {
                         s.code = true;
@@ -462,7 +637,15 @@ impl Login {
             ("appleid_submit_2fa", json!({"code":code}))
         } else {
             let secret = self.fields[1].read(cx).text.clone();
-            if self.mac {
+            if self.app_password {
+                if secret.trim().is_empty() {
+                    self.status = L::t("aid.plusContactAuth");
+                    self.error = true;
+                    cx.notify();
+                    return;
+                }
+                ("appleid_refresh", json!({"password":secret.trim()}))
+            } else if self.mac {
                 if email.is_empty() {
                     self.status = L::t("aid.pickMac");
                     self.error = true;
@@ -493,38 +676,71 @@ impl Login {
 impl Render for Login {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let end = if self.mac { 354. } else { 280. };
-        let title = if self.mac { L::t("aid.macTitle") } else { L::t("aid.signInTitle") };
-        let hint = if self.mac {
-            "请选择 Mac 导出的 AirDrop 身份目录。加密私钥需要密码，可同时导入通讯录。".to_string()
+        let title = if self.app_password {
+            L::t("aid.plusContactAuth")
+        } else if self.mac {
+            L::t("aid.macTitle")
+        } else {
+            L::t("aid.signInTitle")
+        };
+        let hint = if self.app_password {
+            L::t("aid.plusContactAuthHint")
+        } else if self.mac {
+            L::t("aid.macSelectHint")
         } else {
             L::t("aid.signInHint")
         };
-        let mut d=div().size_full().bg(material::background(w, cx)).font_family(ui_face()).relative()
-            .child(at(0.,0.,378.,39.).window_control_area(WindowControlArea::Drag))
-            .child(icon(22.,20.,"\u{e77b}",13.,INK))
-            .child(strong(txt(38.,20.,337.,title,13.,INK)))
-            .child(at(0.,39.,420.,1.).bg(rgb(EDGE)))
-            .child(click(at(380.,0.,40.,39.).child(icon(18.,20.,"\u{e8bb}",10.,SUB)),1,cx,|_,w,_|w.remove_window()))
-            .child(at(18.,56.,384.,48.).text_size(px(12.)).line_height(px(16.)).text_color(rgb(SUB)).child(hint));
+        let mut d = div()
+            .size_full()
+            .bg(material::background(w, cx))
+            .font_family(ui_face())
+            .relative()
+            .child(at(0., 0., 378., 39.).window_control_area(WindowControlArea::Drag))
+            .child(icon(22., 20., "\u{e77b}", 13., INK))
+            .child(strong(txt(38., 20., 337., title, 13., INK)))
+            .child(at(0., 39., 420., 1.).bg(rgb(EDGE)))
+            .child(click(
+                at(380., 0., 40., 39.).child(icon(18., 20., "\u{e8bb}", 10., SUB)),
+                1,
+                cx,
+                |_, w, _| w.remove_window(),
+            ))
+            .child(
+                at(18., 56., 384., 48.)
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(rgb(SUB))
+                    .child(hint),
+            );
         if self.code {
             d = d.child(
                 at(18., 118., 384., 34.)
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(rgb(SUB))
-                    .child("验证码已显示在你的 Apple 设备上，输入六位数字即可完成登录。"),
+                    .child(L::t("aid.codeHint")),
             );
         }
         let labels: [String; 3] = if self.mac {
-            [L::t("aid.macFolder"), L::t("aid.passphrase"), L::t("aid.macContacts")]
+            [
+                L::t("aid.macFolder"),
+                L::t("aid.passphrase"),
+                L::t("aid.macContacts"),
+            ]
         } else {
-            [L::t("aid.email"), L::t("aid.password"), "验证码".to_string()]
+            [L::t("aid.email"), L::t("aid.password"), L::t("aid.code")]
         };
         for i in 0..3 {
-            if !self.mac && ((i == 2) != self.code) {
+            if (self.app_password && i != 1) || (!self.mac && ((i == 2) != self.code)) {
                 continue;
             }
-            let y = if self.code { 152. } else { 116. + i as f32 * 68. };
+            let y = if self.app_password {
+                116.
+            } else if self.code {
+                152.
+            } else {
+                116. + i as f32 * 68.
+            };
             let browse = self.mac && i != 1;
             d = d
                 .child(strong(txt(18., y, 375., labels[i].clone(), 13., INK)))
@@ -539,10 +755,16 @@ impl Render for Login {
                     cx,
                     move |_, w, cx| {
                         let dialog = rfd::AsyncFileDialog::new();
-                        let dialog = if i == 0 { dialog } else { dialog.add_filter("vCard", &["vcf"]) };
+                        let dialog = if i == 0 {
+                            dialog
+                        } else {
+                            dialog.add_filter("vCard", &["vcf"])
+                        };
                         pick_path(w, cx, dialog, i == 0, move |s, path, cx| {
                             if let Some(field) = s.fields.get(i) {
-                                field.update(cx, |e, _| e.reset(path.to_string_lossy().into_owned()));
+                                field.update(cx, |e, _| {
+                                    e.reset(path.to_string_lossy().into_owned())
+                                });
                             }
                         });
                     },
@@ -583,7 +805,9 @@ impl Render for Login {
                     end + 11.,
                     56.,
                     34.,
-                    if self.mac {
+                    if self.app_password {
+                        L::t("aid.refresh")
+                    } else if self.mac {
                         L::t("aid.import")
                     } else if self.code {
                         L::t("aid.verify")
@@ -597,7 +821,7 @@ impl Render for Login {
                 cx,
                 |s, w, cx| s.submit(w, cx),
             ));
-        if !self.mac && !busy {
+        if !self.mac && !self.app_password && !busy {
             d = d.child(click(
                 txt(26., end + 28., 148., L::t("aid.exportLog"), 12., SUB),
                 4,
@@ -618,7 +842,9 @@ impl Render for Login {
                             .iter()
                             .position(|f| f.read(cx).focus.as_ref().unwrap().is_focused(w))
                             .unwrap_or_default();
-                        let next = if s.code {
+                        let next = if s.app_password {
+                            1
+                        } else if s.code {
                             2
                         } else {
                             (i + if e.keystroke.modifiers.shift {

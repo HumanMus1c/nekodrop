@@ -400,14 +400,37 @@ impl Service {
     }
 }
 
+fn bind_socket_addr(index: u32, address: Option<Ipv6Addr>, port: u16) -> std::io::Result<SocketAddr> {
+    #[cfg(windows)]
+    {
+        // On Windows Winsock2, binding to awdl0's link-local IPv6 address receives
+        // both ff02::fb multicast and unicast on awdl0 while avoiding a host-wide
+        // [::]:5353 wildcard bind that shares port 5353 across all adapters.
+        let addr = address
+            .filter(|a| !a.is_unspecified())
+            .or_else(|| crate::netif::link_local_address(index))
+            .ok_or_else(|| std::io::Error::from_raw_os_error(10049))?;
+        Ok(SocketAddr::V6(SocketAddrV6::new(addr, port, 0, index)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (index, address);
+        Ok(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)))
+    }
+}
+
 pub fn open_socket(index: u32) -> std::io::Result<UdpSocket> {
+    open_socket_on(index, None)
+}
+
+pub fn open_socket_on(index: u32, address: Option<Ipv6Addr>) -> std::io::Result<UdpSocket> {
     let s = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
     // The operating system's own responder holds this port as well.
     s.set_reuse_address(true)?;
     #[cfg(unix)]
     let _ = s.set_reuse_port(true);
     s.set_only_v6(true)?;
-    s.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, PORT)).into())?;
+    s.bind(&bind_socket_addr(index, address, PORT)?.into())?;
     s.join_multicast_v6(&GROUP, index)?;
     s.set_multicast_if_v6(index)?;
     s.set_multicast_hops_v6(255)?;
@@ -420,9 +443,13 @@ pub fn open_socket(index: u32) -> std::io::Result<UdpSocket> {
 /// Private ephemeral-port IPv6 UDP socket for RFC 6762 §6.7 unicast replies,
 /// avoiding SO_REUSEPORT/SO_REUSEADDR hashing collisions with other UDP/5353 sockets.
 pub fn open_ephemeral_socket(index: u32) -> std::io::Result<UdpSocket> {
+    open_ephemeral_socket_on(index, None)
+}
+
+pub fn open_ephemeral_socket_on(index: u32, address: Option<Ipv6Addr>) -> std::io::Result<UdpSocket> {
     let s = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
     s.set_only_v6(true)?;
-    s.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)).into())?;
+    s.bind(&bind_socket_addr(index, address, 0)?.into())?;
     s.set_multicast_if_v6(index)?;
     s.set_multicast_hops_v6(255)?;
     s.set_unicast_hops_v6(255)?;
@@ -466,8 +493,11 @@ pub async fn announce(
     mut stop: tokio::sync::watch::Receiver<bool>,
     mut address: tokio::sync::watch::Receiver<Ipv6Addr>,
 ) {
-    let Some(mut sock) = open_when_ready(&mut stop, || open_socket(index)).await else { return };
-    service.address = *address.borrow_and_update();
+    let Some((mut sock, initial_addr)) = open_when_ready(&mut stop, || {
+        let addr = *address.borrow_and_update();
+        open_socket_on(index, Some(addr)).map(|sock| (sock, addr))
+    }).await else { return };
+    service.address = initial_addr;
     let mut address = Some(address);
     let mut announcement = service.response(true);
     let names = service.names();
@@ -481,7 +511,7 @@ pub async fn announce(
         if *stop.borrow() {
             break;
         }
-        if let Some(wait) = link.retry_socket(&mut sock, index, ANNOUNCE_PERIOD) {
+        if let Some(wait) = link.retry_socket(&mut sock, index, Some(service.address), ANNOUNCE_PERIOD) {
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
                 _ = stop.changed() => break,
@@ -509,6 +539,18 @@ pub async fn announce(
                     log::info!("mdns: announcing the new address {new} (was {})", service.address);
                     service.address = new;
                     announcement = service.response(true);
+                    #[cfg(windows)]
+                    match open_socket_on(index, Some(new)) {
+                        Ok(fresh) => {
+                            sock = fresh;
+                            link.works(index);
+                        }
+                        Err(e) => {
+                            log::warn!("mdns: rebind on rotated address {new} failed: {e}");
+                            link.failure(&e, index, false);
+                            continue;
+                        }
+                    }
                     send(&mut sock, &announcement, group(index), index, &mut link).await;
                     // A second copy, as for any announcement (RFC 6762 8.3).
                     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -661,13 +703,14 @@ impl LinkRetry {
 
     /// None once the socket may be used; otherwise how long to wait before
     /// asking again. Reopens the socket when the wait is over.
-    fn retry_socket(&mut self, sock: &mut UdpSocket, index: u32, period: Duration) -> Option<Duration> {
+    fn retry_socket(&mut self, sock: &mut UdpSocket, index: u32, address: Option<Ipv6Addr>, period: Duration) -> Option<Duration> {
         let at = self.at?;
         let now = Instant::now();
         if at > now {
             return Some((at - now).min(period));
         }
-        match open_socket(index) {
+        let bind_ip = crate::netif::link_local_address(index).or(address);
+        match open_socket_on(index, bind_ip) {
             Ok(fresh) => {
                 *sock = fresh;
                 self.at = None;
@@ -715,12 +758,13 @@ pub struct Browser {
 
 impl Browser {
     pub fn new(service_type: &str, index: u32, own: Option<Ipv6Addr>) -> std::io::Result<Self> {
+        let own = own.or_else(|| crate::netif::link_local_address(index));
         Ok(Browser {
             instances: Instances::new(service_type),
             index,
             own,
-            sock: open_socket(index)?,
-            eph_sock: open_ephemeral_socket(index).ok(),
+            sock: open_socket_on(index, own)?,
+            eph_sock: open_ephemeral_socket_on(index, own).ok(),
             forwarded: response_bus().subscribe(),
             last_asked: None,
             query_step: 0,
@@ -738,6 +782,19 @@ impl Browser {
         self.instances.drop_address(own);
         if let Some(o) = old {
             self.instances.drop_address(o);
+        }
+        #[cfg(windows)]
+        if old != Some(own) {
+            match open_socket_on(self.index, Some(own)) {
+                Ok(fresh) => {
+                    self.sock = fresh;
+                    self.link.works(self.index);
+                }
+                Err(e) => {
+                    self.link.failure(&e, self.index, false);
+                }
+            }
+            self.eph_sock = open_ephemeral_socket_on(self.index, Some(own)).ok();
         }
     }
 
@@ -758,12 +815,13 @@ impl Browser {
 
     pub(crate) async fn poll_during_transfer(&mut self, bulk: bool) {
         let was_paused = self.link.paused();
-        if let Some(wait) = self.link.retry_socket(&mut self.sock, self.index, QUERY_PERIOD) {
+        if let Some(wait) = self.link.retry_socket(&mut self.sock, self.index, self.own, QUERY_PERIOD) {
             tokio::time::sleep(wait).await;
             return;
         }
         if was_paused {
-            self.eph_sock = open_ephemeral_socket(self.index).ok();
+            let live_own = crate::netif::link_local_address(self.index).or(self.own);
+            self.eph_sock = open_ephemeral_socket_on(self.index, live_own).ok();
         }
         if next_query(self.last_asked.map(|t| t.elapsed()), bulk).is_zero() {
             self.last_asked = Some(Instant::now());
@@ -978,5 +1036,24 @@ mod tests {
         let mut inst = Instances::new("_airdrop._tcp.local");
         assert!(inst.feed(&pkt, src));
         assert_eq!(inst.devices(Duration::from_secs(20)).get(&peer), Some(&8770));
+    }
+
+    #[test]
+    fn scoped_bind_address_avoids_wildcard_on_windows() {
+        let ll: Ipv6Addr = "fe80::7a:1cff:fe4e:7dcf".parse().unwrap();
+        let bound = bind_socket_addr(9, Some(ll), PORT).unwrap();
+        #[cfg(windows)]
+        {
+            assert_eq!(bound, SocketAddr::V6(SocketAddrV6::new(ll, PORT, 0, 9)));
+            let err = bind_socket_addr(u32::MAX, None, PORT).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(10049));
+            assert!(link_error(&err));
+            let eph = bind_socket_addr(9, Some(ll), 0).unwrap();
+            assert_eq!(eph, SocketAddr::V6(SocketAddrV6::new(ll, 0, 0, 9)));
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(bound, SocketAddr::from((Ipv6Addr::UNSPECIFIED, PORT)));
+        }
     }
 }

@@ -500,6 +500,17 @@ impl CoreRuntime {
         }
     }
 
+    /// Dispatch only to the page owner and re-check the live grant at click time.
+    pub fn page_command(&self, protocol: &str, msg: &Value) -> bool {
+        let Some(id) = protocol.strip_prefix("plugin:") else {return false};
+        msg["do"] == "ui_action" && msg["source"] == "page" &&
+        self.hosts.lock().unwrap().plugins.engines.iter().any(|p| {
+            p.manifest.id == id && p.manifest.api == 3
+                && p.allows(nekodrop_contracts::plugin_manifest::permissions::UI_BAR)
+                && p.post_command(msg)
+        })
+    }
+
     /// Dedicated UI channel; no general-purpose RPC or file access.
     pub fn race_command(&self, msg: &Value) -> bool {
         use nekodrop_contracts::plugin_manifest::permissions;
@@ -507,7 +518,7 @@ impl CoreRuntime {
             p.manifest.id == "io.github.zheznanohana.race"
                 && p.manifest.api == 3 && p.manifest.kind == "integration"
                 && p.allows(permissions::UI_BAR)
-                && (!matches!(msg["op"].as_str(),Some("login"|"poll"|"submit"|"withdraw"|"remove"|"arm")) || p.allows(permissions::INTERNET))
+                && (!matches!(msg["op"].as_str(),Some("login"|"poll"|"submit"|"share"|"withdraw"|"remove"|"arm")) || p.allows(permissions::INTERNET))
                 && p.post_command(msg)
         })
     }

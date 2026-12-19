@@ -167,7 +167,7 @@ impl Ui {
             9.,
             CARD,
         )
-        .shadow_lg()
+        .shadow(motion::popup_shadow(1.))
         .occlude()
         .child(click(toggle,80999,cx,move|s,_,_|{
             s.plugin_peer=None;

@@ -441,8 +441,8 @@ fn run_selftest() -> Result<String, String> {
     known_networks::selftest();
     icmp::selftest();
     let profiles = card_catalog::builtin_profiles();
-    if profiles.len() != 40 {
-        return Err(format!("expected 40 profiles, got {}", profiles.len()));
+    if profiles.len() != 41 {
+        return Err(format!("expected 41 profiles, got {}", profiles.len()));
     }
     let ax210 = card_catalog::classify_instance_id(r"PCI\VEN_8086&DEV_2725&SUBSYS_00248086\4&1")
         .ok_or_else(|| "failed to classify AX210 profile".to_string())?;

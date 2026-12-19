@@ -45,5 +45,10 @@ try {
   cargo build --release --ignore-rust-version -q --manifest-path "$plus\crates\appleid-anisette\Cargo.toml" --target i686-pc-windows-msvc
   if ($LASTEXITCODE -ne 0) { throw 'appleid plus anisette build failed' }
 } finally { Pop-Location }
+$appleRoot = "$wd\vendor\owly-airdrop\src\proto\apple_root_ca.der"
+if ((Get-FileHash -LiteralPath $appleRoot -Algorithm SHA256).Hash -ne 'B0B1730ECBC7FF4505142C49F1295E6EDA6BCAED7E2C68C5BE91B5A11001F024') {
+  throw 'Unexpected Apple Root CA in pinned WirDrop source'
+}
 New-Item -ItemType Directory -Force "$stage\appleid-plus" | Out-Null
+Copy-Item -LiteralPath $appleRoot -Destination "$stage\appleid-plus\apple_root_ca.der"
 Copy-Item "$plus\crates\appleid\target\release\appleid-plus.exe", "$plus\crates\appleid-anisette\target\i686-pc-windows-msvc\release\appleid-anisette.exe", "$wd\LICENSE" "$stage\appleid-plus\"
