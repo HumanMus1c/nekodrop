@@ -4403,7 +4403,7 @@ dependencies = [
 
 [[package]]
 name = "nekodrop-mcp"
-version = "0.1.0"
+version = "3.5.4"
 dependencies = [
  "serde_json",
  "windows-sys 0.59.0",
@@ -4460,12 +4460,24 @@ dependencies = [
 name = "nekodrop-mtav1"
 version = "0.1.0"
 dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "ctr",
  "hex",
  "nekodrop-plugin-sdk",
+ "p256",
+ "rand 0.8.8",
+ "rcgen",
+ "rustls",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
+ "tungstenite",
  "uuid",
  "windows 0.58.0",
+ "windows-sys 0.59.0",
+ "zip",
 ]
 
 [[package]]

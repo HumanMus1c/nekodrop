@@ -86,6 +86,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\rust\target\release\nekodrop-mta.exe --selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\rust\target\release\nekodrop-mtav1.exe --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\rust\target\release\nekodrop-xiaomi.exe --selftest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\rust\target\release\nekodrop-cli.exe selftest

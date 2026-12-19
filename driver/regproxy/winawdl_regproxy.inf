@@ -52,6 +52,7 @@ HKR,,Icon,,"-5"
 %DeviceDesc% = RegProxy, PCI\VEN_8086&DEV_E440
 %DeviceDescRtl% = RegProxy, PCI\VEN_10EC&DEV_C852
 %DeviceDescRtl8822% = RegProxy, PCI\VEN_10EC&DEV_C822
+%DeviceDescRtl8821% = RegProxy, PCI\VEN_10EC&DEV_C821
 %DeviceDescRtl8852be% = RegProxy, PCI\VEN_10EC&DEV_B852
 %DeviceDescRtl8852be% = RegProxy, PCI\VEN_10EC&DEV_B85B
 %DeviceDescRtl8922% = RegProxy, PCI\VEN_10EC&DEV_8922
@@ -135,6 +136,7 @@ ClassName  = "winawdl user-space radios"
 DeviceDesc = "Intel Wi-Fi user-space register proxy (nekodrop)"
 DeviceDescRtl = "Realtek RTL8852CE user-space register proxy (nekodrop)"
 DeviceDescRtl8822 = "Realtek RTL8822CE user-space register proxy (nekodrop)"
+DeviceDescRtl8821 = "Realtek RTL8821CE user-space register proxy (nekodrop)"
 DeviceDescRtl8852be = "Realtek RTL8852BE user-space register proxy (nekodrop)"
 DeviceDescRtl8922 = "Realtek RTL8922AE user-space register proxy (nekodrop)"
 DeviceDescMtk = "MediaTek MT7902 user-space register proxy (nekodrop)"

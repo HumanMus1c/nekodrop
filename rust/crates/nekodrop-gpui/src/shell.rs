@@ -228,7 +228,7 @@ async fn drive(
  E::TrayToggleDiscoverable(on)=>l.send(Action::Settings(json!({"Discoverable":on}))),
  E::TrayToggleAutoAccept=>{
  let enable=settings.auto_accept_mode=="off";
- if !enable||rfd::MessageDialog::new().set_title("NekoDrop").set_description("允许自动接收所有人发送的文件？").set_buttons(rfd::MessageButtons::YesNo).show()==rfd::MessageDialogResult::Yes{
+ if !enable||rfd::MessageDialog::new().set_title("NekoDrop").set_description(L::t("recv.autoAcceptAsk")).set_buttons(rfd::MessageButtons::YesNo).show()==rfd::MessageDialogResult::Yes{
  l.send(Action::Settings(json!({"AutoAcceptMode":if enable{"everyone"}else{"off"},"Ask":!enable})))}
  }
  E::TraySelectMode(mode)=>l.send(Action::Service(json!({"do":"mode","mode":mode}))),

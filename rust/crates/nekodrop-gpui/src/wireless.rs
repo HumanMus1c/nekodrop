@@ -206,7 +206,7 @@ impl Ui {
             self.wlan.expanded.clone().unwrap_or_default()
         };
         if name.is_empty() || name.encode_utf16().count() > 32 {
-            self.wlan.error = "网络名称需要 1 到 32 个字符".into();
+            self.wlan.error = L::t("wifi.ssidLength");
             cx.notify();
             return;
         }
@@ -460,15 +460,29 @@ impl Ui {
                 |s, _, _| s.dispatch(Action::Service(json!({"do":"wifi-disconnect"}))),
             ))
         }
+fn localize_wifi_error(raw: &str) -> String {
+    let Some(reason) = raw.strip_prefix("unsupported-network:") else {
+        return raw.to_owned();
+    };
+    let fix = |key: &str| format!("{}{}", L::t(key), L::t("wifi.unsupported.fix"));
+    match reason.trim() {
+        "tkip-group" => fix("wifi.unsupported.tkipGroup"),
+        "no-ccmp" | "tkip" => fix("wifi.unsupported.tkip"),
+        "wep-or-wpa" | "wep" => fix("wifi.unsupported.wep"),
+        "enterprise" | "802.1x" => L::t("wifi.unsupported.enterprise"),
+        "24ghz-only" | "2.4ghz-only" | "2.4ghz" => L::t("wifi.unsupported.24ghzOnly"),
+        _ => raw.to_owned(),
+    }
+}
         let err = if self.wlan.error.is_empty() {
-            wifi["wifiError"].as_str().unwrap_or_default()
+            localize_wifi_error(wifi["wifiError"].as_str().unwrap_or_default())
         } else {
-            &self.wlan.error
+            localize_wifi_error(&self.wlan.error)
         };
         if !err.is_empty() {
-            let err_lines = wrap(err, 520., 12.);
+            let err_lines = wrap(&err, 520., 12.);
             let h = err_lines.len() as f32 * 17.;
-            d = d.child(para(16., top - 32., 520., err, 12., RED));
+            d = d.child(para(16., top - 32., 520., &err, 12., RED));
             top += h + 6.;
         }
         d = d

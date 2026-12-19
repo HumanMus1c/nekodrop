@@ -243,6 +243,13 @@ impl PluginContext {
         stdout.flush()
     }
 
+    /// Publish a native application page or pass Value::Null to unmount it.
+    /// Non-blocking: this is safe in on_config and on_host_event.
+    pub fn set_page(&self, page: &Value) -> io::Result<()> {
+        let seq = self.next_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        self.send_json(&serde_json::json!({"call":"set_page","seq":seq,"page":page}))
+    }
+
     /// Writes a single log line to stderr and flushes it. Logging failures are
     /// intentionally ignored; logging must never break the plugin loop.
     pub fn log(&self, msg: &str) {

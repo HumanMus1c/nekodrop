@@ -292,12 +292,14 @@ struct Session {
     input: Mutex<Option<mpsc::Sender<Value>>>,
     looking: AtomicBool,
     yielding: AtomicBool,
+    service_state: Mutex<Option<Value>>,
     sends: Mutex<HashSet<String>>,
     /// Transfers the worker reported as running.
     busy: Mutex<HashSet<String>>,
     calls: Mutex<HashMap<String, (i64, Instant)>>,
 }
 struct Adapter {
+    name: String,
     plugin: Option<Arc<PluginBridgeEngine>>,
     session: Arc<Session>,
     config: watch::Sender<Option<Settings>>,
@@ -308,6 +310,7 @@ impl Adapter {
         let (config, rx) = watch::channel(None);
         let session = Arc::new(Session::default());
         let adapter = Arc::new(Self {
+            name: launch.name.clone(),
             plugin: launch.plugin.clone(),
             session: session.clone(),
             config,
@@ -368,6 +371,12 @@ impl ShareProtocol for Adapter {
         } else {
             self.session.yielding.store(on, Ordering::Release);
             let _ = self.submit(&json!({"do":"radio_yield","on":on}));
+        }
+    }
+    fn notify_service_state(&self, state: &Value) {
+        if self.plugin.is_none() && self.name == "mtav1" && state["do"] == "service_state" {
+            *self.session.service_state.lock().unwrap() = Some(state.clone());
+            let _ = self.submit(state);
         }
     }
     fn submit(&self, cmd: &Value) -> Result<(), String> {
@@ -540,6 +549,12 @@ async fn supervise(
                     }
                     if session.looking.load(Ordering::Acquire) {
                         child.send(&json!({"do":"look","on":true})).await;
+                    }
+                    if launch.plugin.is_none() && launch.name == "mtav1" {
+                        let cached = session.service_state.lock().unwrap().clone();
+                        if let Some(st) = cached {
+                            child.send(&st).await;
+                        }
                     }
                     launch.emit("protocol.started", json!({}));
                     let mut tick = tokio::time::interval(Duration::from_secs(3));
@@ -741,5 +756,36 @@ mod tests {
         plugin.set_permission_denied("network-events", true);
         assert!(!keep_worker(Some(&plugin), &next, &old));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn mtav1_builtin_adapter_caches_and_forwards_service_state() {
+        let (_cfg, _rx) = watch::channel(None);
+        let session = Arc::new(Session::default());
+        let (tx, mut rx) = mpsc::channel(4);
+        *session.input.lock().unwrap() = Some(tx);
+
+        let mtav1 = Adapter {
+            name: "mtav1".into(),
+            plugin: None,
+            session: session.clone(),
+            config: _cfg.clone(),
+        };
+        let state = json!({"do": "service_state", "effectiveMode": "concurrent", "radio": "on"});
+        mtav1.notify_service_state(&state);
+        assert_eq!(rx.try_recv().unwrap(), state);
+        assert_eq!(
+            session.service_state.lock().unwrap().as_ref(),
+            Some(&state)
+        );
+
+        let other = Adapter {
+            name: "mta".into(),
+            plugin: None,
+            session: Arc::new(Session::default()),
+            config: _cfg,
+        };
+        other.notify_service_state(&state);
+        assert!(other.session.service_state.lock().unwrap().is_none());
     }
 }

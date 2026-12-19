@@ -19,12 +19,12 @@
 
 <p align="center">
   <a href="#community"><img alt="QQ Group 1137780084" src="https://img.shields.io/badge/QQ%20Group-1137780084-12b7f5?logo=qq&logoColor=white"></a>
-  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078d4">
+  <img alt="platform" src="../badges/platform.svg">
   <img alt="speed" src="../badges/speed.svg">
   <img alt="protocols" src="../badges/protocols.svg">
   <img alt="card" src="../badges/card.svg">
-  <img alt="license" src="https://img.shields.io/badge/license-GPL--2.0-blue">
-  <a href="#sponsor"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-Buy%20Me%20a%20Coffee%20%7C%20Afdian-946ce6"></a>
+  <img alt="license" src="https://img.shields.io/badge/license-GPL--2.0-blue?logo=gnu&logoColor=white">
+  <a href="#sponsor"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-Buy%20Me%20a%20Coffee%20%7C%20Afdian-946ce6?logo=githubsponsors&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -78,9 +78,9 @@ Starting with `v3.3.0`, nekodrop **drops the legacy C# WPF client and .NET runti
 - **Native Windows Fluent polish & unified sidebar UX:** First-class **Mica / Mica Alt / Acrylic** backdrops (respecting system transparency and High Contrast), instant System / Dark / Light switching, live card corner-radius adjustment, and custom theme packs. Home and Settings live in one expandable panel that slides cleanly away from the taskbar with non-linear animations, alongside Radar / List / Grid and a "Finder-like" AirDrop view.
 - **Rich Windows notifications:** Incoming photos render inline previews, videos extract thumbnails, and Bilibili (`b23.tv`) / YouTube links fetch titles and cover art — accept, decline, open, or copy straight from the notification.
 
-> **v3.4.2** is the current stable release. Install over your existing version to keep settings, accounts, history and plugins. The previous WPF client is still available at [v3.2.0](https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.0).
+> **v3.5.0** is the current stable release. Install over your existing version to keep settings, accounts, history and plugins. The previous WPF client is still available at [v3.2.0](https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.0).
 
-## AI assistant · MCP ([v3.4.2 Stable](https://github.com/zheznanohana/nekodrop/releases/tag/v3.4.2))
+## AI assistant · MCP ([v3.5.0 Stable](https://github.com/zheznanohana/nekodrop/releases/tag/v3.5.0))
 
 New installations enable read-only MCP by default. Open the lightning bolt and copy the setup prompt into your client. Ask why a phone cannot see your PC, review the offline Wiki and transfer stages, or compare temporary radio options. Try a two-PC round trip or a phone-assisted test. Connect GitHub tools to prepare an issue or a fix PR.
 
@@ -164,6 +164,7 @@ Uses your laptop or desktop's built-in PCIe / CNVi Wi-Fi card — no external US
 | **Realtek** | `rtw89radio` | [RTL8922AE (`10EC:8922`, Wi-Fi 7)](../RTL8922AE.md) | On demand only | <img src="../badges/tier-gold.png" alt="Gold" height="24"><br><sub>Measured 22–33 MB/s</sub> |
 | **Realtek** | `devourer` | RTL8852BE (`10EC:B852` / `B85B`) | On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>One PC tested, 32–40 MB/s both ways</sub> |
 | **Realtek** | `devourer` | RTL8822CE (`10EC:C822`) | On demand | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>One PC tested both ways; no frame aggregation yet</sub> |
+| **Realtek** | `devourer` | RTL8821CE (`10EC:C821`) | On demand | <img src="../badges/tier-bronze.png" alt="Bronze" height="24"><br><sub>Firmware/RX/pcap verified; two-way AirDrop with a Mac confirmed by the contributor (#565)</sub> |
 | **Realtek** | `devourer` | RTL8832CU (USB, `2357:0150`, C8852C die) | On demand only (WinUSB takeover, offline while active) | <img src="../badges/tier-silver.png" alt="Silver" height="24"><br><sub>🧪 Experimental, two-way tested</sub> |
 | **Realtek** | `devourer` | RTL8821CU (USB, `0BDA:C820`, Jaguar2 C8821C) | On demand only (WinUSB takeover, 40 MHz HT MCS7/40 on 5 GHz / 20 MHz on 2.4 GHz, offline while active) | <img src="../badges/tier-bronze.png" alt="Bronze" height="24"><br><sub>🧪 Experimental, adapted locally (patches in this tree)</sub> |
 | Other | — | Qualcomm, Broadcom, Intel BE211 on Lunar Lake (`8086:A840`), legacy Intel 9260 / 9560 (8th–9th gen), other USB adapters | — | <img src="../badges/tier-unsupported.png" alt="Unsupported" height="24"> |

@@ -1,6 +1,6 @@
 # AI assistant · MCP
 
-[v3.4.2 Stable](https://github.com/zheznanohana/nekodrop/releases/tag/v3.4.2)
+[v3.5.0 Stable](https://github.com/zheznanohana/nekodrop/releases/tag/v3.5.0)
 
 [简体中文](MCP) · English
 
@@ -20,7 +20,7 @@ Access starts in read-only mode. Turning it off persists across restarts. Call `
 
 - Ask “Why can't my phone see my computer?” Use `diagnose` and `wiki_search`. Read the bundled Wiki offline through `nekodrop://wiki/slug`.
 - `repair_discovery` requests a radio wake retry. Check discovery and perform a transfer. Use `set_speed_display` to toggle speed display and `undo` to restore its previous value.
-- Use `history_query` to filter transfer history by date, direction and status. Use `log_query` for classified service and worker errors since MCP activation, filtered by source, category and since_ms. Both accept limit and offset.
+- Use `history_query` to filter transfer history by date, direction and status. Use `log_query` for classified service and worker errors since MCP activation, filtered by source, category and an inclusive since_ms / until_ms range. Both accept limit and offset. MCP retains up to 8192 classified events from the last hour and clears them when disabled. The summary counts observations in the last ten minutes. Section 01 shows coverage, truncation and omitted groups. Section 10 shows the latest 32 groups by source, event, category, code and signal. First and last observations do not imply continuous failure. Use log_query for individual events.
 - Retrieve a repository skill or agent using `workflow` or MCP Prompts: `fix-nekodrop`, `add-wifi-card`, `wifi-card-adapter`, `throughput`, `field-testing`, `report-regression`. In a checkout, clients with delegation support can hand off work to the adapter agent.
 
 ## Measuring transfers

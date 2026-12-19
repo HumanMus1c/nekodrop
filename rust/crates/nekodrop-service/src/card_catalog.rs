@@ -48,6 +48,8 @@ const BE201_ARL_SUBSYS_IDS: [&str; 4] = [
 pub enum ChipKind {
     Iwx,
     Rtl8852,
+    /// RTL8821CE (10EC:C821, Jaguar2 C8821C, 1T1R) on the devourer 88xx PCIe plane.
+    Rtl8821,
     Rtl8852Usb,
     Rtl8821Usb,
     Rtw89,
@@ -59,10 +61,11 @@ pub enum ChipKind {
 }
 
 impl ChipKind {
-    /// All 9 built-in chip kinds (excluding external `Plugin`).
+    /// All 10 built-in chip kinds (excluding external `Plugin`).
     pub const BUILTINS: &'static [ChipKind] = &[
         ChipKind::Iwx,
         ChipKind::Rtl8852,
+        ChipKind::Rtl8821,
         ChipKind::Rtl8852Usb,
         ChipKind::Rtl8821Usb,
         ChipKind::Rtw89,
@@ -123,6 +126,14 @@ impl AdapterCapabilities {
         station_on_24ghz: true,
     };
     pub const RTL8852: Self = Self {
+        supports_concurrent_wifi: false,
+        supports_fast_send: false,
+        supports_aggregate: false,
+        min_bar_bytes: 0x10000,
+        station_on_24ghz: true,
+    };
+    /// RTL8821CE (PCIe, Jaguar2 C8821C): 64 KiB BAR2, on demand only, no HE80 and 1T1R.
+    pub const RTL8821: Self = Self {
         supports_concurrent_wifi: false,
         supports_fast_send: false,
         supports_aggregate: false,
@@ -509,7 +520,7 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             INTEL_PROVIDERS,
             Some("be200"),
         ),
-        // Realtek RTL8852CE / RTL8822CE / RTL8852BE (4)
+        // Realtek RTL8852CE / RTL8822CE / RTL8821CE / RTL8852BE (5)
         pcie(
             "10EC",
             "C852",
@@ -529,6 +540,18 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             "RTL8822CE (experimental)",
             ChipKind::Rtl8852,
             AdapterCapabilities::RTL8852,
+            &["Realtek", "Microsoft"],
+            None,
+        ),
+        // RTL8821CE (10EC:C821): Jaguar2/8821C 1T1R on the same 88xx Windows ring
+        // plane; the in-box Microsoft driver ships this card too, so accept both.
+        pcie(
+            "10EC",
+            "C821",
+            "Realtek",
+            "RTL8821CE (experimental)",
+            ChipKind::Rtl8821,
+            AdapterCapabilities::RTL8821,
             &["Realtek", "Microsoft"],
             None,
         ),
@@ -1121,9 +1144,28 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalog_has_40_active_unique_valid_profiles() {
+    fn rtl8821ce_is_an_active_on_demand_profile() {
+        let id = r"PCI\VEN_10EC&DEV_C821&SUBSYS_C02417AA&REV_00\00E04CFFFEC8210100";
+        let p = match_active(id).expect("10EC:C821 must be active");
+        assert_eq!(p.hardware_id(), "PCI\\VEN_10EC&DEV_C821");
+        assert_eq!(p.vendor_name, "Realtek");
+        assert_eq!(p.family_name, "RTL8821CE (experimental)");
+        assert_eq!(p.bus, RadioBus::Pci);
+        assert_eq!(p.chip, ChipKind::Rtl8821);
+        assert_eq!(p.capabilities, AdapterCapabilities::RTL8821);
+        assert!(!p.capabilities.supports_concurrent_wifi);
+        assert_eq!(p.capabilities.min_bar_bytes, 0x10000);
+        assert!(is_vendor_provider_match(&p, "Realtek Semiconductor Corp."));
+        assert!(is_vendor_provider_match(&p, "Microsoft"));
+        assert!(!is_vendor_provider_match(&p, "winairdrop project"));
+        assert!(match_active(r"pci\ven_10ec&dev_c821").is_some());
+        assert!(match_active(r"PCI\VEN_10EC&DEV_C8210").is_none());
+    }
+
+    #[test]
+    fn catalog_has_41_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 40);
+        assert_eq!(profiles.len(), 41);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();

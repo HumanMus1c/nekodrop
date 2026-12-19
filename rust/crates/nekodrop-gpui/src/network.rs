@@ -344,7 +344,7 @@ impl Ui {
                     INK,
                 ))
                 .child(click(
-                    button(464., y, 57., 28., "移除", false),
+                    button(464., y, 57., 28., L::t("set.remove"), false),
                     83300 + i,
                     cx,
                     move |s, _, _| {
@@ -369,21 +369,26 @@ impl Ui {
             } else {
                 trusted_top + 46.
             };
-            let mut popup = panel(231., menu_y, 290., h, 8., CARD).shadow_lg().occlude();
+            let mut popup = panel(231., menu_y, 290., h, 8., CARD)
+                .shadow(motion::popup_shadow(1.))
+                .occlude();
             if recent.is_empty() {
                 popup = popup.child(txt(12., 19., 268., L::t("set.trustedAddNone"), 12., SUB))
             }
             for (i, device) in recent.into_iter().enumerate() {
                 let key = device.clone();
-                popup = popup.child(click(
-                    at(5., 4. + i as f32 * 32., 278., 32.).child(txt(
-                        7.,
-                        16.,
-                        262.,
-                        device.replace('|', " · "),
-                        13.,
-                        INK,
-                    )),
+                popup = popup.child(press(
+                    at(5., 4. + i as f32 * 32., 278., 32.)
+                        .rounded(px(5.))
+                        .hover(|s| s.bg(rgb(TINT)))
+                        .child(txt(
+                            7.,
+                            16.,
+                            262.,
+                            device.replace('|', " · "),
+                            13.,
+                            INK,
+                        )),
                     83500 + i,
                     cx,
                     move |s, _, _| {

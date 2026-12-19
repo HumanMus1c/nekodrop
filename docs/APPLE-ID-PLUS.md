@@ -4,6 +4,12 @@
 
 原型代码：`plugins/apple-id-plus/auth/`；构建准备脚本：`scripts/prepare-appleid-plus.py`；本地交互测试：`scripts/test-appleid-plus.ps1`；内置模块：`app/client/modules/appleidplus/`。
 
+## Windows 原生桌面设置
+
+- 在插件商店安装 Apple ID Plus 时，确认后将随包的 Apple Root CA（指纹 `611e5b662c593a08ff58d14ae22452d198df6c60`）加入 `LocalMachine\Root`，供 WebView2 验证 TLS。它影响该电脑的所有用户；不会忽略 TLS 错误。移除模块或卸载时只删除安装器记录为自己导入的根。装好后 Plus 登录仍默认关闭。旧版本已装 Plus 但没有信任此根时，可在商店移除后重新安装；自动升级不会替已有用户同意新增的整机信任。
+- **禁用请求头回退**：无自定义请求头时使用 iCloud 15.11；跳过此前保存的回退配置，不再转到其他客户端配置。同一配置内的网络重试与短信、设备验证码、FIDO 流程不变。不能解决首次请求就返回的 `-22410`。
+- **使用应用专用密码读取联系人**：启用后，登录不再申请联系人 token，自动刷新也不会用缓存 token 读通讯录。密码通过 Windows DPAPI 按当前 Windows 用户加密保存，可在 Apple ID 设置中保存、更新或清除；手动点 **刷新身份** 时用当前登录账户的应用专用密码读取 CardDAV，失败保留旧联系人，不改变 AirDrop 身份和续期的凭据。关闭此选项、退出登录或移除 Plus 时清除已保存密码；关闭后使用原有的登录 token，若之前没取得 token，可重新登录。
+
 ## 目标
 
 对齐核心 Apple ID 的 AirDrop 身份、续期、退出和联系人能力，支持开启实体安全密钥（FIDO）或 iCloud 高级数据保护（ADP）的账户。不要求用户关闭这些保护；不将 iCloud 加密数据解密作为目标。

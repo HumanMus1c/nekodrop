@@ -8,7 +8,7 @@ use std::path::Path;
 
 /// Canonical product version matching `installer/nekodrop.iss` `#define AppVersion`.
 /// Never use crate Cargo `0.1.0` for `minNekodrop` or `Updater` comparisons.
-pub const APP_VERSION: &str = "3.4.2";
+pub const APP_VERSION: &str = "3.5.4";
 
 /// Windows DPAPI encryption seam for `ModuleSettings` (`secret` fields).
 pub trait DpapiCipher: Send + Sync {
@@ -25,6 +25,10 @@ pub trait PluginPlatformHooks: Send + Sync {
     /// Cleans up firewall rules, loopback exemption, AppContainer profile, module
     /// settings, and SaveFolder ACLs on plugin removal.
     fn teardown_plugin(&self, module_id: &str);
+    /// Apply the machine dependency for the built-in Apple ID Plus module.
+    fn apple_id_plus_trust(&self, _app_dir: &Path, _install: bool) -> Result<(), String> {
+        Ok(())
+    }
     /// Revokes access to a user folder (`SaveFolder` or module `folder` setting) for `module_id`.
     fn revoke_folder_acl(&self, _folder: &Path, _module_id: &str) {}
 }

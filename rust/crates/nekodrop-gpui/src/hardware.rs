@@ -16,6 +16,24 @@ const CHANNELS: [u64; 4] = [0, 6, 44, 149];
 mod tests {
     use super::{json, Options, CHANNELS, FLAGS};
     #[test]
+    fn width_choices_and_card_change() {
+        let mut form = Options::default();
+        assert!(super::choices(&json!({}), 3).is_empty());
+        let mut frame = json!({"hardwareId":"A","channelWidth":0,"supportedWidths":[20,40,160]});
+        let rows = super::choices(&frame,3);
+        assert_eq!(rows.iter().map(|r|r.0.as_str()).collect::<Vec<_>>(),["0","20","40"]);
+        assert!(form.commands(&frame).unwrap().is_empty());
+        form.width=Some(("A".into(),20));
+        assert_eq!(form.commands(&frame).unwrap(),[json!({"do":"channel-width","width":20,"card":"A"})]);
+        frame["hardwareId"]=json!("B");
+        assert!(form.commands(&frame).is_err());
+        form.width=Some(("B".into(),80));
+        assert!(form.commands(&frame).is_err());
+        frame["channelWidth"]=json!(40);
+        form.width=Some(("B".into(),0));
+        assert_eq!(form.commands(&frame).unwrap()[0]["width"],0);
+    }
+    #[test]
     fn pack_actions_follow_capabilities_and_hardware() {
         let mut form=Options::default();
         let mut frame=json!({"hardwareId":"A","supportedOptions":["highThroughput"],"pinChannel":0});
@@ -109,6 +127,7 @@ pub struct Options {
     hardware_id: Option<String>,
     transfer: Value,
     channel: Option<u64>,
+    width: Option<(String, u64)>,
     pending: bool,
 }
 fn supported(frame: &Value, key: &str) -> bool {
@@ -123,7 +142,20 @@ fn current(frame: &Value, i: usize) -> bool {
 fn channel(frame: &Value) -> u64 {
     frame["pinChannel"].as_u64().unwrap_or_default()
 }
+fn widths(frame: &Value) -> Vec<u64> {
+    let Some(rows) = frame["supportedWidths"].as_array() else { return vec![]; };
+    [20, 40, 80].into_iter().filter(|n| rows.iter().any(|v|v.as_u64()==Some(*n))).collect()
+}
 fn choices(data: &Value, index: usize) -> Vec<(String, String)> {
+    if index == 3 {
+        let allowed = widths(data);
+        if allowed.len() < 2 || data["hardwareId"].as_str().is_none_or(str::is_empty) {
+            return vec![];
+        }
+        let mut rows = vec![("0".to_owned(), L::t("set.channelWidth.auto"))];
+        rows.extend(allowed.into_iter().map(|n| (n.to_string(), format!("{n} MHz"))));
+        return rows;
+    }
     if index == 2 {
         return CHANNELS
             .iter()
@@ -205,6 +237,12 @@ impl Options {
                 .model
                 .as_deref()
                 .or_else(|| state.wifi["manualModel"].as_str()),
+            3 => {
+                let frame = &state.wifi;
+                let width = self.width.as_ref().filter(|(card,_)|frame["hardwareId"]==card.as_str())
+                    .map(|(_,w)|*w).or_else(||frame["channelWidth"].as_u64()).unwrap_or(0);
+                return choices.iter().position(|(id,_)| id.parse::<u64>()==Ok(width));
+            }
             _ => {
                 return CHANNELS
                     .iter()
@@ -236,7 +274,7 @@ impl Options {
         for (i, (key, action)) in FLAGS.iter().enumerate() {
             if let Some(value) = self.flags[i] {
                 if !supported(wifi, key) {
-                    return Err("网卡状态已变化，请重新打开设置".into());
+                    return Err(L::t("set.card.stateChanged"));
                 }
                 if value != current(wifi, i) {
                     out.push(json!({"do":action,"on":value}))
@@ -245,10 +283,20 @@ impl Options {
         }
         if let Some(ch) = self.channel {
             if wifi.is_null() || !CHANNELS.contains(&ch) {
-                return Err("服务未连接或信道无效".into());
+                return Err(L::t("set.pinChannel.invalid"));
             }
             if ch != channel(wifi) {
                 out.push(json!({"do":"pin-channel","channel":ch}))
+            }
+        }
+        if let Some((card, width)) = &self.width {
+            let allowed = widths(wifi);
+            if wifi["hardwareId"] != card.as_str() || allowed.len() < 2
+                || (*width != 0 && !allowed.contains(width)) {
+                return Err(L::t("set.card.stateChanged"));
+            }
+            if wifi["channelWidth"].as_u64().unwrap_or(0) != *width {
+                out.push(json!({"do":"channel-width","width":width,"card":card}));
             }
         }
         Ok(out)
@@ -295,7 +343,7 @@ impl Ui {
         .detach();
     }
     fn combo(&self, i: usize, x: f32, y: f32, width: f32, cx: &mut Context<Self>) -> Div {
-        let rows = choices(&self.state.cards, i);
+        let rows = choices(if i == 3 { &self.state.wifi } else { &self.state.cards }, i);
         let selected = self.prefs.hardware.selected(&self.state, i, &rows);
         let text = selected.map(|n| rows[n].1.clone()).unwrap_or_default();
         let control = panel(x, y, width, 28., 6., BG)
@@ -323,7 +371,7 @@ impl Ui {
         extent: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let rows = choices(&self.state.cards, i);
+        let rows = choices(if i == 3 { &self.state.wifi } else { &self.state.cards }, i);
         let selected = self.prefs.hardware.selected(&self.state, i, &rows);
         let height = (rows.len() as f32 * 30. + 6.).min(240.);
         let offset = -f32::from(self.scroll.offset().y);
@@ -342,6 +390,7 @@ impl Ui {
             let row = at(3., 2. + n as f32 * 30., width - 9., 30.)
                 .rounded(px(5.))
                 .when(active, |v| v.bg(rgb(TINT)))
+                .when(!active, |v| v.hover(|s| s.bg(rgb(TINT))))
                 .child(txt(
                     8.,
                     15.,
@@ -350,12 +399,18 @@ impl Ui {
                     12.,
                     if active { TEAL } else { INK },
                 ));
-            body = body.child(click(row, 81000 + n, cx, move |s, _, cx| {
+            body = body.child(press(row, 81000 + n, cx, move |s, _, cx| {
                 {
                     let o = &mut s.prefs.hardware;
                     match i {
                         0 => o.card = Some(id.clone()),
                         1 => o.model = Some(id.clone()),
+                        3 => {
+                            let frame = &s.state.wifi;
+                            o.width = frame["hardwareId"].as_str().zip(id.parse::<u64>().ok())
+                                .filter(|(_,w)|frame["channelWidth"].as_u64().unwrap_or(0)!=*w)
+                                .map(|(card,w)|(card.to_owned(),w));
+                        }
                         _ => o.channel = id.parse().ok(),
                     }
                     o.open = None;
@@ -383,7 +438,7 @@ impl Ui {
         .child(
             panel(x, top, width, height, 7., CARD)
                 .occlude()
-                .shadow_lg()
+                .shadow(motion::popup_shadow(1.))
                 .id(("hardware-options", i))
                 .overflow_y_scroll()
                 .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.stop_propagation()))
@@ -406,22 +461,47 @@ impl Ui {
         };
         let hint=L::t("set.card.hint");
         let hint_h=forms::height(cx,&hint,488.);
+        let has_width = !choices(frame, 3).is_empty();
+        let mut tuning = div();
+        let mut row_y = [0.; 2];
+        let mut top = 29.;
+        for (n, key) in ["set.pinChannel", "set.channelWidth"].into_iter().enumerate() {
+            if n == 1 && !has_width { break; }
+            if n == 1 {
+                tuning = tuning.child(at(31.,top,490.,1.).bg(rgb(EDGE)));
+                top += 13.;
+            }
+            let hint = forms::wrap_hint(cx, L::t(&format!("{key}.short")), 330.);
+            let lines = wrapped_height(cx, &hint, 330., 12.).max(17.) * 16. / 17.;
+            let height = 24. + lines;
+            row_y[n] = top + (height - 28.) / 2.;
+            tuning = tuning
+                .child(txt(31., top + 8., 334., L::t(key), 13., INK))
+                .child(copy(31., top + 23., 330., lines, hint))
+                .child(self.combo(n + 2, 377., row_y[n], 144., cx));
+            top += height + 14.;
+        }
+        // Shift the full adapter section, including its manual pickers, as one unit.
+        let shift = top - 16. + 12.;
         let combo_top=96.+hint_h;
         let manual_h=combo_top+108.+if !self.state.card_message.is_empty() || frame.is_null() || self.state.cards["candidates"].as_array().is_some_and(Vec::is_empty){32.}else{0.};
+        let combo_top = combo_top + shift;
         let mut d = div()
             .relative()
             .w_full()
+            .child(panel(16.,16.,520.,top-16.,8.,CARD))
+            .child(tuning)
             .child(panel(
                 16.,
-                16.,
+                shift + 16.,
                 520.,
                 if show { manual_h } else { 84. },
                 8.,
                 CARD,
             ))
-            .child(strong(txt(31., 40., 316., L::t("set.card"), 13., INK)))
+            .child(strong(txt(31., shift + 40., 316., L::t("set.card"), 13., INK)))
             .child(
-                at(415., 30., 106., 20.).flex().justify_end().child(
+                at(415., shift + 30., 106., 20.).flex().justify_end().child(
                     label(
                         L::t(if found {
                             "set.card.detectedBadge"
@@ -436,7 +516,7 @@ impl Ui {
                     .px(px(8.)),
                 ),
             )
-            .child(txt(31., 67., 490., status, 13., SUB));
+            .child(txt(31., shift + 67., 490., status, 13., SUB));
         if show {
             let msg = if frame.is_null() {
                 L::t("status.noService")
@@ -451,7 +531,7 @@ impl Ui {
                 String::new()
             };
             d = d
-                .child(forms::note(32.,84.,488.,hint_h,hint))
+                .child(forms::note(32.,shift+84.,488.,hint_h,hint))
                 .child(self.combo(0,32.,combo_top,488.,cx))
                 .child(self.combo(1,32.,combo_top+36.,488.,cx))
                 .child(click(
@@ -478,7 +558,7 @@ impl Ui {
                 ))
                 .child(txt(32.,combo_top+128.,488.,msg,12.,SUB));
         }
-        let base=if show{manual_h+28.}else{112.};
+        let base=shift+if show{manual_h+28.}else{112.};
         let mut y = base + 43.;
         let mut controls = div().child(strong(txt(
             31.,
@@ -552,24 +632,17 @@ impl Ui {
             controls=controls.child(row).child(at(31.,y+height+12.,490.,1.).bg(rgb(EDGE)));
             y+=height+28.;
         }
-        let hint = forms::wrap_hint(cx, L::t("set.pinChannel.short"), 334.);
-        let lines = wrapped_height(cx, &hint, 334., 12.).max(34.) * 16. / 17.;
-        let channel_y = y + (lines + 19.) / 2. - 14.;
-        controls = controls
-            .child(txt(31., y + 8., 350., L::t("set.pinChannel"), 13., INK))
-            .child(copy(31., y + 19., 334., lines, hint))
-            .child(self.combo(2, 377., channel_y, 144., cx));
-        y += lines + 35.;
+        y -= 8.;
         let extent = y + 16.;
         d = d
             .h(px(extent))
             .child(panel(16., base, 520., y - base, 8., CARD))
             .child(controls);
         if let Some(i) = options.open {
-            if i == 2 {
-                return self.picker(d, 2, 377., channel_y, 144., extent, cx);
+            if i == 2 || (i == 3 && has_width) {
+                return self.picker(d, i, 377., row_y[i-2], 144., extent, cx);
             }
-            if show {
+            if show && i < 2 {
                 return self.picker(d, i,32.,combo_top+36.*i as f32,488., extent, cx);
             }
         }

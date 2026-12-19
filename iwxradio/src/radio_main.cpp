@@ -2432,7 +2432,7 @@ int main(int argc, char **argv) {
     if (!dev.healthy()) {
       bool listener_restart = false;
       if constexpr (std::is_same_v<Dev, IwxDevice>) listener_restart = dev.listener_restart_requested();
-      log_line(listener_restart ? "restarting for a fresh firmware boot (BE201 listener)"
+      log_line(listener_restart ? "restarting for a fresh firmware boot (late listener)"
                                 : "the card stopped answering or the firmware failed");
     }
     bool clean = true;

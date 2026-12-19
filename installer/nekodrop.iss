@@ -3,7 +3,7 @@
 ; needed), the user-mode radios, awdld + Wintun, the native Rust AirDrop engine
 ; (nekodrop-airdrop.exe), native Rust protocol workers, the register-proxy
 ; driver, TAP-Windows, firewall rules and the service.
-#define AppVersion "3.4.2"
+#define AppVersion "3.5.4"
 
 [Setup]
 AppId={{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}

@@ -49,15 +49,15 @@ impl Desktop {
             .engines
             .iter()
             .find(|p| a["id"] == p.manifest.id)
-            .ok_or("插件已卸载")?;
+            .ok_or_else(|| L::t("plugin.uninstalled"))?;
         let m = &p.manifest;
         let field = m
             .settings
             .iter()
             .find(|s| a["key"] == s.key && !s.key.starts_with('$'))
-            .ok_or("插件设置不存在")?;
-        let raw = a["value"].as_str().ok_or("缺少设置值")?;
-        let value = field.parse_stored(raw).ok_or("值不符合插件设置要求")?;
+            .ok_or_else(|| L::t("plugin.settingMissing"))?;
+        let raw = a["value"].as_str().ok_or_else(|| L::t("plugin.valueMissing"))?;
+        let value = field.parse_stored(raw).ok_or_else(|| L::t("plugin.valueInvalid"))?;
         let normalized = PluginSetting::display_value(&value);
         let store = self.option_store();
         let cipher = nekodrop_win_platform::dpapi_cipher();
@@ -106,7 +106,7 @@ fn reload_saved(
     })();
     Ok(match result {
         Ok(()) => Value::Null,
-        Err(error) => json!({"warning":format!("设置已保存，但插件未能重新加载：{error}")}),
+        Err(error) => json!({"warning": L::f("plugin.savedReloadFailed", &[&error])}),
     })
 }
 

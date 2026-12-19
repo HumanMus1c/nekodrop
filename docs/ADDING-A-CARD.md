@@ -47,6 +47,7 @@ only the detected vendor's backend.
 | MediaTek | `Mt7925` | `nekodrop-radio-mt.exe --mt7925` | MT7925, RZ717 | 5 GHz |
 | MediaTek | `Mt792x` | `nekodrop-radio-mtk.exe` (`mtkradio/`) | MT7922 / MT7921 | 5 GHz (MT7921 on demand) |
 | Realtek | `Rtl8852` | `nekodrop-radio-rtl.exe` (winawdl / devourer) | RTL8852CE, RTL8852BE | no: on demand |
+| Realtek | `Rtl8821` | `nekodrop-radio-rtl.exe` (winawdl / devourer) | RTL8821CE | no: on demand, 1T1R |
 | Realtek | `Rtw89` | `nekodrop-radio-rtw89.exe` (`rtw89radio/`) | RTL8922AE | no: on demand |
 
 ## Checklist / 步骤
@@ -126,6 +127,7 @@ driver ("a wheel") is a one-step addition; the rest are driver ports.
 | Realtek RTL8852CE `10EC:C852` | done (winawdl + devourer) |
 | Realtek RTL8852BE `10EC:B852`/`B85B` | done, experimental (`devourer` 8852B PCIe; `10EC:B852` bring-up/RXQ/RPQ verified, two-way AirDrop with an iPhone tested on one PC); RTL8851BE `B851` remains separate |
 | Realtek RTL8821CU (USB, `0BDA:C820`, MI_02) | done, experimental: devourer's Jaguar2 HAL over the USB radio (`--usb 0bda:c820`), 40 MHz HT MCS7/40 on 5 GHz / 20 MHz on 2.4 GHz, single stream; `DEVOURER_JAGUAR2_8821C` is enabled by `scripts/patch-radio-8821cu.py` |
+| Realtek RTL8821CE (`10EC:C821`) | done, experimental: devourer Jaguar2/8821C on the 88xx Windows ring plane (`scripts/patch-radio-c821.py`), firmware/RX/pcap verified on one PC; two-way AirDrop with a Mac confirmed by the contributor (#565) |
 | Other Realtek USB adapters (RTL8812AU/8821AU/8812BU/8812CU/8852BU/8852CU…) | devourer drives them over libusb; winawdl's radio opens USB only for its Kestrel ids and the 8821C, their HAL must be compiled in, and they need a WinUSB driver |
 | Intel Ma `2729`, SnJ `2726` | `cards.h` knows them; needs the `SnJ` firmware and API 72–83 command versions (`7E40` with the GF radio runs experimentally on `ma-b0-gf-a0-89`) |
 | MediaTek MT7921/MT7922 `14C3:7961`/`0608`/`7922`/`0616` | no Windows user-mode driver yet: a port of Linux mt76 |

@@ -80,21 +80,38 @@ inline bool peer_sequence(const uint8_t *frame, size_t length, uint8_t out[16]) 
   return false;
 }
 
+/* Count AWDL slots (0..5 and 8..13) naming `ch`. */
+inline unsigned peer_awdl_slots(const uint8_t seq[16], unsigned ch) {
+  unsigned count = 0;
+  for (unsigned n = 0; n < 16; ++n)
+    if ((n & 7) < 6 && seq[n] == ch) ++count;
+  return count;
+}
+
+/* Whether `ch` appears in the phone's own Wi-Fi slots (6, 7, 14, 15). */
+inline bool peer_in_wifi_slots(const uint8_t seq[16], unsigned ch) {
+  return seq[6] == ch || seq[7] == ch || seq[14] == ch || seq[15] == ch;
+}
+
 /* Whether the sequence names `ch` as an AWDL channel. Slots 6, 7, 14, 15 are
  * the phone's own Wi-Fi; a channel there counts only with wifi_too and when
  * it also appears in another slot (upstream PR #21's min rule). */
 inline bool peer_names(const uint8_t seq[16], unsigned ch, bool wifi_too = false) {
-  if (!wifi_too && (seq[6] == ch || seq[7] == ch || seq[14] == ch || seq[15] == ch)) return false;
-  for (unsigned n = 0; n < 16; ++n)
-    if ((n & 7) < 6 && seq[n] == ch) return true;
-  return false;
+  if (!wifi_too && peer_in_wifi_slots(seq, ch)) return false;
+  return peer_awdl_slots(seq, ch) > 0;
 }
 
-/* The phone's 5 GHz AWDL channel: 44 or 149, 0 if neither. 44 wins. */
+/* The phone's 5 GHz AWDL channel: 44 or 149, 0 if neither.
+ * Prefer channels outside the phone's Wi-Fi slots; when both 44 and 149 appear
+ * in AWDL slots, pick the one the peer spends more slots on (#590, ties keep 44). */
 inline unsigned peer_channel(const uint8_t seq[16]) {
-  const bool names149 = peer_names(seq, 149);
-  if (peer_names(seq, 44, !names149)) return 44;
-  return names149 ? 149 : 0;
+  const unsigned pure44 = peer_in_wifi_slots(seq, 44) ? 0 : peer_awdl_slots(seq, 44);
+  const unsigned pure149 = peer_in_wifi_slots(seq, 149) ? 0 : peer_awdl_slots(seq, 149);
+  if (pure44 || pure149) return pure149 > pure44 ? 149 : 44;
+  const unsigned all44 = peer_awdl_slots(seq, 44);
+  const unsigned all149 = peer_awdl_slots(seq, 149);
+  if (all44 || all149) return all149 > all44 ? 149 : 44;
+  return 0;
 }
 
 /* The country a peer states in its AWDL frames: TLV 12, value bytes 2-3. */

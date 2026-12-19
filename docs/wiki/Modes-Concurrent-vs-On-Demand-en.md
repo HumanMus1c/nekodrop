@@ -59,7 +59,7 @@ MediaTek **MT7902**, **MT7925 / RZ717**, **MT7922 / RZ616** (Diamond tier, verif
 
 - **Intel BE200**: Concurrent is disabled because it crashes the card's firmware ([#153](https://github.com/zheznanohana/nekodrop/issues/153)).
 - **MediaTek MT7921 / RZ608 and MT7927 / RZ738**: On demand only.
-- **All Realtek PCIe cards** (RTL8852CE, RTL8852BE, RTL8822CE, RTL8922AE, RTL8922AE-VS): On demand only.
+- **All Realtek PCIe cards** (RTL8852CE, RTL8852BE, RTL8822CE, RTL8821CE, RTL8922AE, RTL8922AE-VS): On demand only.
 - **Supported Realtek USB adapters** (**RTL8832CU** Gold, **RTL8821CU** experimental): On demand only via WinUSB, handed back to the vendor driver after each transfer.
 
 If you choose Concurrent on any of these cards, nekodrop still runs on demand and shows "Running on demand". That's not a fault.

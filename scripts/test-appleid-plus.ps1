@@ -72,7 +72,7 @@ try {
     $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
     $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
     # Prevent inherited diagnostics/configuration from leaking or changing this run.
-    foreach ($key in @('APPLEID_LOG', 'APPLEID_SEPARATE_USER', 'APPLEID_CLIENT_INFO', 'APPLEID_USER_AGENT', 'APPLEID_FORCE')) {
+    foreach ($key in @('APPLEID_LOG', 'APPLEID_SEPARATE_USER', 'APPLEID_CLIENT_INFO', 'APPLEID_USER_AGENT', 'APPLEID_FORCE', 'APPLEID_LANG')) {
         $start.EnvironmentVariables.Remove($key)
     }
     $start.EnvironmentVariables['APPLEID_OUT'] = $testRoot

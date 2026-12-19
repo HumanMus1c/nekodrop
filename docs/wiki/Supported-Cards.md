@@ -54,6 +54,7 @@ nekodrop 不是普通的 App，它要直接驱动网卡芯片，所以**只有�
 | RTL8852CE（`10EC:C852`） | `nekodrop-radio-rtl`（基于 winawdl / devourer） | **只有按需** | ✅ 用户实测双向可用，峰值约 24.5 MB/s（[#61](https://github.com/zheznanohana/nekodrop/issues/61)） |
 | RTL8852BE（`10EC:B852` / `B85B`） | `nekodrop-radio-rtl`（基于 winawdl / devourer） | **只有按需** | 🧪 实验性，v2.8.1 起双向可用；一台 `10EC:B852` 电脑与 iPhone 实测：接收约 32 MB/s，发送 36–40 MB/s（[#350](https://github.com/zheznanohana/nekodrop/pull/350)）。传输进行时，这张卡自带的蓝牙会暂停 |
 | RTL8822CE（`10EC:C822`） | `nekodrop-radio-rtl`（基于 winawdl / devourer） | **只有按需** | 🧪 实验性，v3.0.4 起内置；一台电脑与 iPhone 双向已实测，还没有帧聚合（[#462](https://github.com/zheznanohana/nekodrop/pull/462)） |
+| RTL8821CE（`10EC:C821`） | `nekodrop-radio-rtl`（基于 winawdl / devourer） | **仅按需** | ⚠️ 实验性；已在一台电脑上验证固件启动、8821C PHY/RF 初始化、RX 与 pcap 抓包；贡献者已实测与 Mac 双向 AirDrop（#565） |
 | RTL8922AE（`10EC:8922`） | `nekodrop-radio-rtw89`（移植自 Linux `rtw89`） | **只有按需** | 🧪 实验性，已与 iPhone 真机双向验证：发送约 22–27 MB/s，接收约 33 MB/s。见 [RTL8922AE 测试记录](https://github.com/zheznanohana/nekodrop/blob/main/docs/RTL8922AE.md) |
 | RTL8922AE-VS（`10EC:892B`） | `nekodrop-radio-rtw89`（移植自 Linux `rtw89`） | **只有按需** | 🧪 实验性，v3.3.5 起支持（[#534](https://github.com/zheznanohana/nekodrop/issues/534)） |
 

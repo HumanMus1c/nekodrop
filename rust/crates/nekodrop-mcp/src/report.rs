@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! The chat preview and saved plain text use the same bounded, structured data.
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::fmt::Write;
 
 /// One observed signal and one check. The most recent event is not necessarily
@@ -15,7 +15,8 @@ pub fn analysis(s: &Value) -> Value {
         .flatten()
         .find(|e| {
             e["source"] == trace[1]
-                && e["unix_ms"]
+                && e.get("near_trace_ms")
+                    .unwrap_or(&e["unix_ms"])
                     .as_u64()
                     .zip(trace[0].as_u64())
                     .is_some_and(|(a, b)| a.abs_diff(b) <= 10_000)
@@ -154,38 +155,106 @@ fn section(out: &mut String, title: &str, value: &Value) {
             out.push_str("]\n");
         }
         _ => {
-            let _ = writeln!(out, "{value:#}");
+            let _ = writeln!(out, "{value}");
         }
     }
     out.push_str("~~~\n");
 }
 
+fn utc(ms: u64) -> Option<String> {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::FileTimeToSystemTime,
+    };
+    let ticks = ms.checked_add(11_644_473_600_000)?.checked_mul(10_000)?;
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    (unsafe { FileTimeToSystemTime(&ft, &mut st) } != 0).then(|| {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+        )
+    })
+}
+
+fn cell(v: &Value) -> String {
+    match v {
+        Value::Null => "—".to_owned(),
+        Value::String(s) => s.replace(['\n', '\r', '|'], " "),
+        _ => v.to_string(),
+    }
+}
+
 pub fn render(s: &Value) -> String {
-    let mut out = String::from("# nekodrop 排障报告\n\n");
-    out.push_str("采集值来自客户端、系统接口和本机记录。null 或缺项表示未取得；false 是明确的否。时间戳 unix_ms 为 Unix 毫秒，事件按新到旧排列。\n");
+    let mut out = String::from("# nekodrop 排障报告\n\n## 00 · 速览\n\n|项目|采集值|\n|---|---|\n");
+    let win = &s["windows_evidence"];
+    let os = &win["windows"];
+    let radio = &s["radio"];
+    let online = s["active_protocols"]
+        .as_array()
+        .map(|items| {
+            if items.is_empty() {
+                "无".to_owned()
+            } else {
+                items.iter().map(cell).collect::<Vec<_>>().join(", ")
+            }
+        })
+        .unwrap_or_else(|| "—".into());
+    let _=writeln!(out,"|nekodrop|{}|\n|Windows Build|{}.{}|\n|无线网卡|{} · {}|\n|模式 / 信道|{} / {}|\n|在线协议|{}|\n|近 10 分钟分类事件|{} 条（采集范围内）|\n",
+    cell(&s["version"]),cell(&os["CurrentBuildNumber"]),cell(&os["UBR"]),cell(&radio["card"]),cell(&radio["hardwareId"]),
+    cell(radio.get("effectiveMode").filter(|v|!v.is_null()).unwrap_or(&radio["mode"])),cell(&radio["channel"]),online,cell(&s["log_window"]["events_10m"]));
+    out.push_str("null 或缺项表示未取得；false 表示否。unix_ms 为 Unix 毫秒，age_s 为相对采集时间的秒数。事件由新到旧。\n");
+    let at = s["unix_ms"].as_u64();
+    let age = |t: &Value| {
+        t.as_u64()
+            .zip(at)
+            .map(|(t, now)| (i128::from(t) - i128::from(now)) / 1000)
+    };
+    let mut info = select(
+        s,
+        &[
+            "version",
+            "unix_ms",
+            "online",
+            "active_protocols",
+            "device_count",
+            "service_connected",
+            "error_present",
+            "busy",
+            "lost_windows",
+            "runtime",
+            "write",
+            "trial_allowed",
+            "show_transfer_speed",
+        ],
+    );
+
+    info["time"] = json!(at.and_then(utc));
+    info["log_window"] = select(
+        &s["log_window"],
+        &[
+            "requested_s",
+            "from_ms",
+            "until_ms",
+            "covered_s",
+            "oldest_ms",
+            "newest_ms",
+            "capacity_truncated",
+            "started_late",
+            "events",
+            "events_10m",
+            "groups_omitted",
+        ],
+    );
     section(
         &mut out,
         "01 · 客户端与服务连接 / CoreRuntime.status",
-        &select(
-            s,
-            &[
-                "version",
-                "unix_ms",
-                "online",
-                "active_protocols",
-                "device_count",
-                "service_connected",
-                "error_present",
-                "busy",
-                "lost_windows",
-                "runtime",
-                "write",
-                "trial_allowed",
-                "show_transfer_speed",
-            ],
-        ),
+        &info,
     );
-    let win = &s["windows_evidence"];
+
     section(&mut out, "02 · Windows / CurrentVersion", &win["windows"]);
     section(
         &mut out,
@@ -276,6 +345,7 @@ pub fn render(s: &Value) -> String {
                 "wifi",
                 "channel",
                 "pinChannel",
+                "channelWidth",
                 "idleSeconds",
                 "deaf",
                 "concurrentFallback",
@@ -293,21 +363,48 @@ pub fn render(s: &Value) -> String {
             ],
         ),
     );
+    let mut buffers = s["buffers"].clone();
+    if let Some(skipped) = s.get("inactive_defaults_omitted") {
+        if buffers.is_object() {
+            buffers["inactive_defaults_omitted"] = skipped.clone();
+        }
+    }
     section(
         &mut out,
         "08 · 生效配置 / tuning.resolved（缓冲区 KiB，通道数为整数）",
-        &s["buffers"],
+        &buffers,
     );
+    let mut stages = Vec::new();
+    if let Some(trace) = s["trace"].as_array() {
+        for row in trace.iter().take(32) {
+            if let Some(fields) = row.as_array() {
+                let mut fields = fields.iter().take(5).cloned().collect::<Vec<_>>();
+                fields.push(json!(age(&row[0])));
+                stages.push(Value::Array(fields));
+            }
+        }
+    }
     section(
         &mut out,
-        "09 · 传输阶段 / TransferTrace [unix_ms, protocol, stage, bytes, total]（最多 32 条）",
-        &s["trace"],
+        "09 · 传输阶段 / TransferTrace [unix_ms, protocol, stage, bytes, total, age_s]（最多 32 条）",
+        &Value::Array(stages),
     );
     for (key, label, keys, limit) in [
         (
             "recent_diagnostics",
-            "10 · 日志事件 / log_query（category 为规则分类；最多 32 条）",
-            &["unix_ms", "source", "event", "category", "code", "signal"][..],
+            "10 · 日志事件 / log_query（最近 60 分钟，同类合并，最多 32 组；实际覆盖见 01）",
+            &[
+                "unix_ms",
+                "source",
+                "event",
+                "category",
+                "code",
+                "signal",
+                "count",
+                "first_ms",
+                "last_ms",
+                "near_trace_ms",
+            ][..],
             32,
         ),
         (
@@ -351,6 +448,11 @@ pub fn render(s: &Value) -> String {
             selected.reverse();
         }
         selected.truncate(limit);
+        for row in &mut selected {
+            if row["unix_ms"].is_number() {
+                row["age_s"] = json!(age(&row["unix_ms"]));
+            }
+        }
         section(&mut out, label, &Value::Array(selected));
     }
     out
@@ -360,6 +462,27 @@ pub fn render(s: &Value) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn time_and_summary() {
+        assert_eq!(utc(0).as_deref(), Some("1970-01-01T00:00:00Z"));
+        assert!(utc(u64::MAX).is_none());
+        let s = json!({"unix_ms":30000,"log_window":{"events_10m":9,"secret":"secret"},
+            "recent_diagnostics":[{"unix_ms":25000,"count":9,"first_ms":10000,"last_ms":25000,"raw":"secret"}],
+            "trace":[[21000,"airdrop","failed",20,30]],"buffers":{},"inactive_defaults_omitted":["xiaomi"]});
+        let t = render(&s);
+        for k in [
+            "## 00",
+            "9 条",
+            "1970-01-01T00:00:30Z",
+            "\"age_s\":-5",
+            "20,30,-9",
+            "\"count\":9",
+            "inactive_defaults_omitted",
+        ] {
+            assert!(t.contains(k), "{k}");
+        }
+        assert!(!t.contains("secret"));
+    }
     #[test]
     fn correlate_by_protocol_and_time() {
         let mut s = json!({"unix_ms":800000,"trace":[[799000,"airdrop","failed",0,5]],

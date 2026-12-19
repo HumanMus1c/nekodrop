@@ -1,0 +1,140 @@
+# Automatically mirrors a Clash-free, history-free snapshot of `main` to Gitee.
+# GitHub `main` stays untouched. Before pushing, `scripts/export-gitee.py`
+# strips all Clash/proxy plugin code, build entries, locales, and docs, then
+# audits the entire exported tree and aborts if any forbidden keyword remains.
+#
+# To keep pushes fast even over rate-limited cross-border links while keeping
+# Gitee strictly history-free (1 orphan commit), this workflow shallow-fetches
+# Gitee's current branch first so Git reuses unchanged blobs (e.g. demo.gif)
+# during pack negotiation, skips when the stripped tree is identical, and only
+# uploads changed objects when files differ.
+#
+# Required repository secrets:
+#   GITEE_REPO   - HTTPS URL of the target Gitee repo, e.g. https://gitee.com/<owner>/nekodrop.git
+#   GITEE_TOKEN  - Gitee Personal Access Token (with `projects` permission)
+# Optional repository variables:
+#   GITEE_USERNAME - Gitee account username (defaults to the owner segment of GITEE_REPO)
+#   GITEE_BRANCH   - Target branch on Gitee (defaults to `main`)
+name: gitee-sync
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_push:
+        description: 'Push a fresh orphan commit even if the stripped tree is unchanged'
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitee-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'zheznanohana/nekodrop' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check Gitee sync secrets
+        id: check
+        env:
+          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          if [ -z "$GITEE_REPO" ] || [ -z "$GITEE_TOKEN" ]; then
+            echo "::warning::GITEE_REPO or GITEE_TOKEN secret is not set; skipping Gitee sync"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build and audit Clash-free snapshot
+        if: steps.check.outputs.ready == 'true'
+        id: export
+        run: |
+          SRC_SHA=$(git rev-parse --short HEAD)
+          echo "src_sha=$SRC_SHA" >> "$GITHUB_OUTPUT"
+          python3 scripts/export-gitee.py \
+            --source . \
+            --ref HEAD \
+            --output "$RUNNER_TEMP/gitee-export"
+
+      - name: Sync clean orphan snapshot to Gitee
+        if: steps.check.outputs.ready == 'true'
+        env:
+          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_USERNAME: ${{ vars.GITEE_USERNAME }}
+          GITEE_BRANCH: ${{ vars.GITEE_BRANCH || 'main' }}
+          SRC_SHA: ${{ steps.export.outputs.src_sha }}
+          FORCE_PUSH: ${{ inputs.force_push == true }}
+        run: |
+          set -euo pipefail
+          REPO_URL="${GITEE_REPO%/}"
+          case "$REPO_URL" in
+            https://gitee.com/*) ;;
+            *)
+              echo "::error::GITEE_REPO must start with https://gitee.com/"
+              exit 1
+              ;;
+          esac
+          if [ -z "$GITEE_USERNAME" ]; then
+            GITEE_USERNAME=$(printf '%s' "$REPO_URL" | sed -E 's#^https://gitee\.com/([^/]+)/.*#\1#')
+          fi
+          BASIC_AUTH=$(printf '%s:%s' "$GITEE_USERNAME" "$GITEE_TOKEN" | base64 -w0)
+          echo "::add-mask::$BASIC_AUTH"
+
+          GIT_AUTH_ARGS=(
+            -c http.version=HTTP/1.1
+            -c http.lowSpeedLimit=1000
+            -c http.lowSpeedTime=90
+            -c "http.extraHeader=Authorization: Basic $BASIC_AUTH"
+          )
+
+          cd "$RUNNER_TEMP/gitee-export"
+          git init -b "$GITEE_BRANCH"
+          git remote add gitee "$REPO_URL"
+
+          # Fetch existing remote head (if any) so Git reuses unchanged blobs (e.g. demo.gif).
+          OLD_TREE=""
+          if git "${GIT_AUTH_ARGS[@]}" fetch --depth=1 gitee "refs/heads/$GITEE_BRANCH:refs/remotes/gitee/$GITEE_BRANCH" 2>/dev/null; then
+            OLD_TREE=$(git rev-parse "refs/remotes/gitee/$GITEE_BRANCH^{tree}")
+            echo "Fetched existing Gitee tree: $OLD_TREE"
+          else
+            echo "Gitee branch '$GITEE_BRANCH' does not exist yet; performing initial push."
+          fi
+
+          git add -A
+          NEW_TREE=$(git write-tree)
+          echo "Exported clean tree:         $NEW_TREE"
+
+          if [ -n "$OLD_TREE" ] && [ "$NEW_TREE" = "$OLD_TREE" ] && [ "$FORCE_PUSH" != "true" ]; then
+            echo "Gitee mirror is already up to date (identical tree); skipping push."
+            exit 0
+          fi
+
+          # Always create a parentless orphan commit so Gitee never accumulates GitHub history.
+          NEW_COMMIT=$(
+            GIT_AUTHOR_NAME="nekodrop-bot" \
+            GIT_AUTHOR_EMAIL="nekodrop-bot@users.noreply.github.com" \
+            GIT_COMMITTER_NAME="nekodrop-bot" \
+            GIT_COMMITTER_EMAIL="nekodrop-bot@users.noreply.github.com" \
+            git commit-tree "$NEW_TREE" -m "Sync nekodrop main ($SRC_SHA)"
+          )
+          git update-ref "refs/heads/$GITEE_BRANCH" "$NEW_COMMIT"
+          echo "Created clean orphan commit: $NEW_COMMIT (Sync nekodrop main ($SRC_SHA))"
+
+          git "${GIT_AUTH_ARGS[@]}" push --force --progress gitee "refs/heads/$GITEE_BRANCH:refs/heads/$GITEE_BRANCH"

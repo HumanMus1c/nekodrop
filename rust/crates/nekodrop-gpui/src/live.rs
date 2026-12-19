@@ -17,7 +17,7 @@ mod transfers;
 #[path="../../nekodrop-desktop/src/desktop/accounts.rs"]
 mod accounts;
 mod experiments;
-mod race;
+pub(super) mod race;
 mod options;
 pub(super) mod mcp;
 mod plugins {
@@ -53,6 +53,7 @@ struct Desktop {
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
+    pub apps: crate::apps::Registry,
     pub race: Value,
     pub mcp: mcp::Status,
     pub bars: Vec<Value>,
@@ -143,6 +144,9 @@ impl Desktop {
             }
             "save" => {
                 self.core.update_settings(args).map_err(err)?;
+                if args.get("AppleIdPlusAppPasswordContacts").and_then(Value::as_bool) == Some(false) {
+                    self.clear_saved_app_password();
+                }
                 Ok(Value::Null)
             }
             "plugin_enabled" => {
@@ -152,7 +156,7 @@ impl Desktop {
                     .iter()
                     .any(|p| p["id"] == id && p["error"].is_null())
                 {
-                    return Err("模块已移除或损坏".into());
+                    return Err(L::t("store.moduleMissingOrDamaged"));
                 }
                 let mut off = self.core.settings().map_err(err)?.plugins_off;
                 off.retain(|p| p != id);
@@ -177,6 +181,7 @@ impl Desktop {
     }
 }
 pub enum Action {
+    App(usize,u64,String,Value),
     Race(Value),
     Mcp(bool, bool),
     McpTune(bool),
@@ -213,7 +218,7 @@ impl Live {
     pub async fn request(&self, name: &'static str, args: Value) -> Reply {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.send(Action::Request(name, args, tx));
-        rx.await.map_err(|_| "后台任务已停止".to_owned())?
+        rx.await.map_err(|_| L::t("err.backgroundStopped"))?
     }
     pub fn send(&self, a: Action) {
         let _ = self.tx.send(a);
@@ -249,6 +254,13 @@ impl Live {
     }
 }
 impl Snapshot {
+    fn apply_appearance(&mut self, settings: &nekodrop_core::settings::Settings) {
+        self.accent.clone_from(&settings.accent);
+        self.color_mode.clone_from(&settings.color_mode);
+        self.card_radius = settings.card_radius.map(|v| v.min(20));
+        self.ui_font.clone_from(&settings.ui_font);
+    }
+
     fn sync_modules(&mut self, modules: &nekodrop_core::modules::EnabledModules, saved: bool) {
         self.available = Arc::new(modules.enabled_list());
         self.finder_installed = modules.has(Modules::FINDER);
@@ -262,6 +274,50 @@ impl Snapshot {
         let selected = modules.resolve_view(Some(saved));
         self.view = Modules::VIEWS.iter().position(|&id| id == selected).unwrap_or_default();
     }
+}
+
+/// Read the same appearance settings as the live runtime before opening windows.
+/// The remaining snapshot is populated asynchronously as usual.
+pub fn startup_appearance() -> Snapshot {
+    let mut snapshot = Snapshot {
+        system: crate::skin::system(),
+        materials: crate::material::supported(),
+        themes: Arc::new(crate::skin::builtins()),
+        ..Snapshot::default()
+    };
+    if let Ok(paths) = nekodrop_core::persistence::AppPaths::discover() {
+        if let Ok(settings) = nekodrop_core::persistence::SettingsRepository(paths.settings.clone()).load() {
+            snapshot.apply_appearance(&settings);
+        }
+        if load_enabled_modules(&paths.plugins.with_file_name("modules.json")).has(Modules::THEMES) {
+            snapshot.themes = Arc::new(skins::discover(&paths.settings.with_file_name("themes")));
+        } else {
+            snapshot.themes = Arc::new(Vec::new());
+        }
+    }
+    snapshot
+}
+
+#[cfg(test)]
+#[test]
+fn startup_appearance_uses_saved_mode_and_accent() {
+    let mut settings = nekodrop_core::settings::Settings::default();
+    settings.color_mode = "dark".into();
+    settings.accent = "rose".into();
+    let mut snapshot = Snapshot {
+        system: (false, 0x0067c0),
+        ..Snapshot::default()
+    };
+    snapshot.apply_appearance(&settings);
+    assert_eq!(snapshot.color_mode, "dark");
+    assert_eq!(snapshot.accent, "rose");
+    assert!(crate::skin::native(&snapshot).dark);
+
+    settings.color_mode = "system".into();
+    snapshot.apply_appearance(&settings);
+    assert!(!crate::skin::native(&snapshot).dark);
+    snapshot.system.0 = true;
+    assert!(crate::skin::native(&snapshot).dark);
 }
 
 #[test]
@@ -553,6 +609,7 @@ async fn run(
     }
     let mut yielded = std::collections::HashSet::<String>::new();
     let mut air_active = false;
+    let mut mtav1_hold = false;
     let mut requests = tokio::task::JoinSet::new();
     let mut recent = TransferTrace::default();
     let mut check_receiver = tokio::time::interval(Duration::from_secs(60));
@@ -631,7 +688,7 @@ async fn run(
                 if let Some(download) = &mut s.download {
                     download.aim(p.percent, std::time::Instant::now());
                     s.update_status = if p.percent == 100 {
-                        "正在校验安装包…".into()
+                        L::t("update.verifying")
                     } else if p.percent > 0 {
                         format!("{} · {:.1} MB/s", L::f("store.downloadingPct",
                             &[&download.tag, &p.percent]), p.bytes_per_second as f64 / 1_000_000.)
@@ -660,6 +717,11 @@ async fn run(
                 dirty = true;
                 s.error.clear();
                 match cmd {
+                    Action::App(slot,rev,id,values)=>{
+                        if let Ok((owner,msg))=s.apps.dispatch(slot,rev,&id,&values){
+                            if !d.core.page_command(owner,&msg){s.error="插件页面已失效，请重新打开".into();}
+                        }
+                    }
                     Action::Race(msg)=>{
                         if let Err(e)=race.action(&d,&mut s,msg,&race_tx){
                             race.fail(&d,&mut s,e);
@@ -682,7 +744,7 @@ async fn run(
                     Action::Stop => break,
                     Action::Request("hardware_options",args,tx)=>{
                         let result=(||->Reply{
-                            for command in args.as_array().ok_or("缺少网卡选项")? {
+                            for command in args.as_array().ok_or_else(|| L::t("set.card.missingOptions"))? {
                                 if command["do"]=="experiment-transfer"{
                                     access.experiment(&d,&s.wifi,command,!tr.finished()).map_err(|_|L::t("mcp.invalid"))?;
                                     continue
@@ -754,7 +816,7 @@ async fn run(
                                 r.tag == tag && (!r.preview || settings.preview_updates)
                             }) else {
                                 s.update_tag = None;
-                                s.update_status = "更新通道已变更，请重新检查".into();
+                                s.update_status = L::t("update.channelChanged");
                                 continue;
                             };
                             s.update_tag = None;
@@ -775,13 +837,13 @@ async fn run(
                                     if !updater::verify_file_sha256(&path, &r.sha256)
                                         .map_err(err)?
                                     {
-                                        return Err("安装包校验失败".to_string());
+                                        return Err(L::t("update.verifyFailed"));
                                     }
                                     launch_update(&path, delete, show)
                                 }
                                 .await;
                                 let (msg, release) = match result {
-                                    Ok(()) => ("安装程序已启动".into(), None),
+                                    Ok(()) => (L::t("update.installerStarted"), None),
                                     Err(e) => (format!("{}: {e}", L::t("update.failed")), Some(r)),
                                 };
                                 let _ = tx.send(Input::Updated(msg, release));
@@ -800,7 +862,7 @@ async fn run(
                                     (updater::CheckStatus::Available, Some(r))
                                         if automatic && r.version.to_string() == skipped =>
                                     {
-                                        ("已跳过此版本".into(), None)
+                                        (L::t("update.skipped"), None)
                                     }
                                     (updater::CheckStatus::Available, Some(r)) => {
                                         let key = if r.preview { "update.barPreview" } else { "update.bar" };
@@ -903,7 +965,7 @@ async fn run(
                     Action::Stage(files) => {
                         tr.cancel_defaults();
                         if files.is_empty() {
-                            s.error = "剪贴板中没有可发送的内容".into()
+                            s.error = L::t("clip.nothingToSend")
                         } else {
                             let mut staged = d.staged.lock().unwrap();
                             for path in files {
@@ -917,6 +979,14 @@ async fn run(
                         let status = d.core.status();
                         let trace = recent.report();
                         let xiaomi = settings.xiaomi_share_on;
+                        let wifi_diag: Vec<String> = [
+                            ("wifiError", s.wifi["wifiError"].as_str()),
+                            ("detail", s.wifi["detail"].as_str()),
+                            ("concurrentFallback", s.wifi["concurrentFallback"].as_str()),
+                        ]
+                        .into_iter()
+                        .filter_map(|(k, v)| v.filter(|s| !s.is_empty()).map(|s| format!("{k}: {s}")))
+                        .collect();
                         requests.spawn(async move {
                             let Some(file) = rfd::AsyncFileDialog::new()
                                 .set_file_name("nekodrop-diagnostics.txt")
@@ -929,8 +999,13 @@ async fn run(
                             let receiver = if !xiaomi { "off" } else if Lyra::try_load_receive().is_some() {
                                 "ready"
                             } else if Lyra::try_load().is_some() { "missing" } else { "signed-out" };
+                            let extra = if wifi_diag.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{}\n", wifi_diag.join("\n"))
+                            };
                             let report = format!(
-                                "NekoDrop {}\n{}\nLyra receiver: {receiver}\n{trace}\n{}",
+                                "NekoDrop {}\n{}\n{extra}Lyra receiver: {receiver}\n{trace}\n{}",
                                 nekodrop_core::APP_VERSION,
                                 status,
                                 nekodrop_win_platform::ble::scan_mta_diagnostics()
@@ -939,7 +1014,7 @@ async fn run(
                             );
                             if let Err(e) = tokio::fs::write(file.path(), report).await {
                                 rfd::AsyncMessageDialog::new()
-                                    .set_title("保存诊断报告失败")
+                                    .set_title(L::t("report.saveFailed"))
                                     .set_description(e.to_string())
                                     .show()
                                     .await;
@@ -1011,6 +1086,19 @@ async fn run(
                             });
                         }
                     }
+                    "plugin.call" if v["data"]["name"]=="set_page"=>{
+                        let data=&v["data"];
+                        let owner=v["protocol"].as_str().unwrap_or("");
+                        let outcome=(||->Result<(),String>{
+                            let id=owner.strip_prefix("plugin:").ok_or("missing plugin id")?;
+                            let installed=d.installed()?;
+                            let item=installed.iter().find(|p|p["enabled"]==true&&p["id"]==id&&
+                                p["grantedPermissions"].as_array().is_some_and(|a|a.iter().any(|k|k=="ui-bar"))).ok_or("inactive app")?;
+                            s.apps.mount(owner,item["name"].as_str().unwrap_or(id),&data["args"]["page"],false)
+                        })();
+                        let _=d.core.protocol("plugin.reply",&json!({"protocol":owner,"id":data["id"],"ok":outcome.is_ok(),"error":outcome.err()}));
+                        dirty=true;
+                    }
                     "plugin.call" if v["protocol"]==race::WORKER && v["data"]["name"]=="race_state"=>{
                         let data=&v["data"];
                         let _=d.core.protocol("plugin.reply",&json!({"protocol":race::WORKER,"id":data["id"],"ok":true}));
@@ -1029,13 +1117,18 @@ async fn run(
                         }
                     }
                     "protocol.stopped" | "protocol.failed" if v["protocol"].as_str().is_some_and(|id|id.starts_with("plugin:")) => {
+                        s.apps.remove(v["protocol"].as_str().unwrap_or(""));
                         if v["protocol"]==race::WORKER{race.stop(&d,&mut s);}
                         d.plugin_ui.lock().unwrap().clear(v["protocol"].as_str().unwrap());
-                        if v["event"]=="protocol.failed" {s.error=format!("{}: {}",v["protocol"],v["data"]["reason"].as_str().unwrap_or("启动失败"));}
+                        if v["event"]=="protocol.failed" {s.error=format!("{}: {}",v["protocol"],v["data"]["reason"].as_str().map(str::to_owned).unwrap_or_else(|| L::t("err.startFailed")));}
                         dirty=true;
                     }
                     "protocol.stopped" if v["protocol"] == "airdrop" => {
                         tr.air_stopped();
+                        dirty = true;
+                    }
+                    "protocol.stopped" if v["protocol"] == "mtav1" => {
+                        tr.clear_mtav1_holds();
                         dirty = true;
                     }
                     "protocol.started" => {
@@ -1083,6 +1176,8 @@ async fn run(
                             }
                             let installed=d.installed().unwrap_or_default();
                             d.plugin_ui.lock().unwrap().retain_granted(&installed);
+                            s.apps.retain(&installed);
+                            if !s.race.is_null() && s.apps.find(race::WORKER).is_none(){race.stop(&d,&mut s);}
                         }
                         s.saved += 1;
                         s.themes = Arc::new(d.themes());
@@ -1120,7 +1215,7 @@ async fn run(
                         s.error = format!(
                             "{}: {}",
                             v["protocol"].as_str().unwrap_or(""),
-                            v["data"]["reason"].as_str().unwrap_or("启动失败")
+                            v["data"]["reason"].as_str().map(str::to_owned).unwrap_or_else(|| L::t("err.startFailed"))
                         );
                         dirty = true
                     }
@@ -1147,7 +1242,7 @@ async fn run(
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 Err(_) => {
                     access.gap(&d);
-                    s.error = "传输事件队列已满，请检查传输历史".into();
+                    s.error = L::t("err.eventQueueFull");
                     history = true;
                     dirty = true
                 }
@@ -1188,6 +1283,9 @@ async fn run(
                         let raw = rx.borrow_and_update().clone().unwrap_or_default();
                         if s.wifi != raw {
                             s.wifi = raw;
+                            if race.mode_changed(&s) {
+                                race.fail(&d, &mut s, "网络模式发生变化，请重跑".into());
+                            }
                             dirty = true;
                         }
                     }
@@ -1255,6 +1353,12 @@ async fn run(
                         s.tray_groups=ui.tray();
                         s.plugin_dialog=ui.dialog();
                     }
+                    {
+                        let mode = s.wifi["effectiveMode"]
+                            .as_str()
+                            .or_else(|| s.wifi["mode"].as_str());
+                        tr.set_service_concurrent(mode == Some("concurrent"));
+                    }
                     s.devices = tr.devices(&settings);
                     s.default_devices.clone_from(&settings.default_devices);
                     #[cfg(test)]
@@ -1279,10 +1383,7 @@ async fn run(
                         .effective_save_folder()
                         .to_string_lossy()
                         .into_owned();
-                    s.accent = settings.accent.clone();
-                    s.color_mode.clone_from(&settings.color_mode);
-                    s.card_radius=settings.card_radius.map(|v|v.min(20));
-                    s.ui_font.clone_from(&settings.ui_font);
+                    s.apply_appearance(&settings);
                     s.sort = settings.sort_received_files;
                     s.language = settings.language.clone();
                     s.sort_language = settings.sort_folder_language.clone();
@@ -1331,6 +1432,8 @@ async fn run(
                         settings.drag_float_window,
                         modules.has(Modules::APPLE_ID_PLUS) && settings.apple_id_plus_on,
                         settings.mta_v1_on,
+                        settings.apple_id_plus_no_header_fallback,
+                        settings.apple_id_plus_app_password_contacts,
                     ];
                     s.version += 1;
                     if !s.race.is_null() || crate::mcp::installed() || access.buffers.saved() || s.mcp.buffers.is_null(){
@@ -1345,17 +1448,24 @@ async fn run(
         }
         if dirty {
             let (air, mta_busy) = tr.radio_activity();
+            let mtav1_busy = tr.mtav1_busy();
             radio.yield_ble(air);
             yielded.retain(|id| tr.yield_workers().any(|name| name == id));
             for name in tr.yield_workers() {
-                let pause = air && !(name == "mta" && mta_busy);
+                let pause = air
+                    && !(name == "mta" && mta_busy)
+                    && !(name == "mtav1" && mtav1_busy);
                 if pause != yielded.contains(name)
                     && d.core.protocol("protocol.yield", &json!({"protocol":name,"on":pause})).is_ok() {
                     if pause { yielded.insert(name.clone()); } else { yielded.remove(name); }
                 }
             }
-            if air != air_active {
-                if let Some(link) = d.core.service_link() {
+            if let Some(link) = d.core.service_link() {
+                if mtav1_busy != mtav1_hold {
+                    link.hold_radio(mtav1_busy).await;
+                    mtav1_hold = mtav1_busy;
+                }
+                if air != air_active {
                     if air { link.touch().await; }
                     else if tr.finished() { link.transfer_done().await; }
                 }
@@ -1366,6 +1476,9 @@ async fn run(
     drop(radio);
     tr.look(&d.core, false);
     if let Some(link) = d.core.service_link() {
+        if mtav1_hold {
+            link.hold_radio(false).await;
+        }
         link.set_panel_visible(false).await;
         link.client_quit(Duration::from_millis(750)).await;
     }

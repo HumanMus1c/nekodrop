@@ -118,17 +118,133 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then flags+=(--verify-tag); else flags+=(--target "$GITHUB_SHA"); fi
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease --latest=false); else flags+=(--latest); fi
           gh release create "$TAG" dist/nekodrop-*-setup.exe "${flags[@]}"
-      - name: Keep the newest 5 releases that are not Stable
+      - name: Archive download counts and keep the newest 5 non-Stable releases
         if: "!endsWith(needs.decide.outputs.tag, '-alpha')"
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          # Snapshot download counts of all current releases (especially any
+          # non-Stable releases about to be deleted) to the orphan `release-stats`
+          # branch so deleted asset counters are never lost.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --slurp > /tmp/releases.json
+          python3 - <<'PY'
+          import datetime, json, os, pathlib, subprocess
+
+          pages = json.loads(pathlib.Path('/tmp/releases.json').read_text(encoding='utf-8'))
+          rels = [r for page in pages for r in page if not r.get('draft')]
+
+          prereleases = sorted(
+              [r for r in rels if r.get('prerelease')],
+              key=lambda r: r.get('published_at') or '',
+              reverse=True,
+          )
+          to_delete = [r['tag_name'] for r in prereleases[5:]]
+          to_delete_set = set(to_delete)
+          pathlib.Path('/tmp/to_delete.txt').write_text('\n'.join(to_delete), encoding='utf-8')
+
+          work = pathlib.Path('/tmp/release-stats')
+          if work.exists():
+              subprocess.run(['rm', '-rf', str(work)], check=True)
+          work.mkdir(parents=True)
+
+          def git(*args, check=True):
+              return subprocess.run(['git', '-C', str(work), *args], check=check, text=True, capture_output=True)
+
+          remote = f"https://x-access-token:{os.environ['GH_TOKEN']}@github.com/{os.environ['GH_REPO']}.git"
+          cloned = subprocess.run(
+              ['git', 'clone', '--depth', '1', '--branch', 'release-stats', remote, str(work)],
+              text=True, capture_output=True,
+          ).returncode == 0
+          if not cloned:
+              git('init')
+              git('checkout', '--orphan', 'release-stats')
+              git('remote', 'add', 'origin', remote)
+
+          data_file = work / 'downloads.json'
+          records = {}
+          if data_file.exists():
+              try:
+                  old_data = json.loads(data_file.read_text(encoding='utf-8'))
+                  for item in old_data.get('releases', []):
+                      records[item['tag']] = item
+              except Exception:
+                  records = {}
+
+          now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+          active_tags = {r['tag_name'] for r in rels}
+          for tag, prev in records.items():
+              if tag not in active_tags and not prev.get('archived'):
+                  prev['archived'] = True
+                  prev['archived_at'] = prev.get('archived_at') or now
+          for r in rels:
+              tag = r['tag_name']
+              dl = sum(int(a.get('download_count') or 0) for a in r.get('assets', []))
+              prev = records.get(tag, {})
+              entry = {
+                  'tag': tag,
+                  'name': r.get('name') or tag,
+                  'prerelease': bool(r.get('prerelease')),
+                  'published_at': r.get('published_at') or prev.get('published_at') or '',
+                  'downloads': max(int(prev.get('downloads') or 0), dl),
+                  'archived': tag in to_delete_set,
+              }
+              if entry['archived']:
+                  entry['archived_at'] = prev.get('archived_at') or now
+              records[tag] = entry
+
+          ordered = sorted(records.values(), key=lambda x: x.get('published_at') or '', reverse=True)
+          total_all = sum(x['downloads'] for x in ordered)
+          total_active = sum(x['downloads'] for x in ordered if not x.get('archived'))
+          total_archived = sum(x['downloads'] for x in ordered if x.get('archived'))
+
+          payload = {
+              'updated_at': now,
+              'total_downloads': total_all,
+              'active_downloads': total_active,
+              'archived_downloads': total_archived,
+              'releases': ordered,
+          }
+          data_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+          lines = [
+              '# NekoDrop Release Download Archive',
+              '',
+              f'Updated: `{now}`',
+              '',
+              f'- **Recorded Total**: **{total_all:,}** downloads ({len(ordered)} releases)',
+              f'- **Active GitHub Releases**: {total_active:,}',
+              f'- **Archived (Pruned Pre-releases)**: {total_archived:,}',
+              '',
+              '| Tag | Channel | Status | Published | Downloads |',
+              '|---|---|---|---|---:|',
+          ]
+          for x in ordered:
+              ch = 'Preview' if x.get('prerelease') else 'Stable'
+              st = 'Archived' if x.get('archived') else 'Active'
+              pub = (x.get('published_at') or '')[:10]
+              lines.append(f"| `{x['tag']}` | {ch} | {st} | {pub} | {x['downloads']:,} |")
+          readme = '\n'.join(lines) + '\n'
+          (work / 'README.md').write_text(readme, encoding='utf-8')
+
+          summary = os.environ.get('GITHUB_STEP_SUMMARY')
+          if summary:
+              with open(summary, 'a', encoding='utf-8') as f:
+                  f.write('\n' + readme)
+
+          git('config', 'user.name', 'github-actions[bot]')
+          git('config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com')
+          git('add', 'downloads.json', 'README.md')
+          if git('diff', '--cached', '--quiet', check=False).returncode != 0:
+              git('commit', '-m', f"stats: archive release downloads ({now})")
+              push = git('push', '-u', 'origin', 'release-stats', check=False)
+              if push.returncode != 0:
+                  print(f"::warning::failed to push release-stats: {push.stderr.strip()}")
+          PY
           # Releases only: their tags stay.
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '[.[] | select(.prerelease and (.draft | not))] | sort_by(.published_at) | reverse | .[5:] | .[].tag_name' |
-          while read -r old; do
-            echo "removing release $old (tag kept)"
+          while IFS= read -r old; do
+            [ -z "$old" ] && continue
+            echo "removing release $old (tag kept; download count archived)"
             gh release delete "$old" --yes
-          done
+          done < /tmp/to_delete.txt

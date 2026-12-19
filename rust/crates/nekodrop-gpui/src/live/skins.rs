@@ -21,7 +21,7 @@ fn files(folder: &Path) -> Vec<PathBuf> {
     files.sort_by_cached_key(|p| p.to_string_lossy().to_lowercase());
     files
 }
-fn discover(folder: &Path) -> Vec<Value> {
+pub(super) fn discover(folder: &Path) -> Vec<Value> {
     let mut all = crate::skin::builtins();
     let mut custom = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -68,7 +68,7 @@ fn discover(folder: &Path) -> Vec<Value> {
 }
 fn install(folder: &Path, path: &Path, expected: Option<(&str, &str)>) -> Result<String, String> {
     if !package(path) {
-        return Err("请选择 .nekotheme 或 .nekotheme.json 文件".into());
+        return Err(L::t("theme.err.badExt"));
     }
     let (bytes, t) = packs::read_pack(path)?;
     let id = crate::skin::id(&t);
@@ -82,7 +82,7 @@ fn install(folder: &Path, path: &Path, expected: Option<(&str, &str)>) -> Result
     if dest.exists()
         && !packs::validate(&dest).is_ok_and(|v| crate::skin::id(&v).eq_ignore_ascii_case(id))
     {
-        return Err("已有同名文件，未覆盖，请检查主题目录".into());
+        return Err(L::t("theme.err.exists"));
     }
     let mut f = tempfile::NamedTempFile::new_in(folder).map_err(err)?;
     f.write_all(&bytes).map_err(err)?;
@@ -99,7 +99,7 @@ fn uninstall(folder: &Path, id: &str) -> Result<(), String> {
         })
         .collect();
     if targets.is_empty() {
-        return Err("自定义主题不存在".into());
+        return Err(L::t("theme.err.notFound"));
     }
     for path in targets {
         fs::remove_file(path).map_err(err)?
@@ -125,7 +125,7 @@ impl Desktop {
     pub(super) async fn theme_action(&self, name: &str, args: &Value) -> Reply {
         let folder = self.theme_folder();
         if !self.themes_enabled() {
-            return Err("请先安装主题模块".into());
+            return Err(L::t("theme.err.moduleRequired"));
         }
         let id = match name {
             "open_themes" => {
@@ -137,7 +137,7 @@ impl Desktop {
                 return Ok(Value::Null);
             }
             "remove_custom_theme" => {
-                let key = args["id"].as_str().ok_or("缺少主题 ID")?;
+                let key = args["id"].as_str().ok_or_else(|| L::t("theme.err.missingId"))?;
                 let current = self.core.settings().map_err(err)?.accent;
                 uninstall(&folder, key)?;
                 if current.eq_ignore_ascii_case(key) {
@@ -161,11 +161,11 @@ impl Desktop {
                             && v["version"] == e.version
                     })
                     .cloned()
-                    .ok_or("请刷新主题商店")?;
+                    .ok_or_else(|| L::t("theme.err.refreshStore"))?;
                 let tmp = tempfile::tempdir().map_err(err)?;
                 let path = StoreCatalog::download_theme(&entry, tmp.path(), None)
                     .await
-                    .ok_or("主题下载或校验失败")?;
+                    .ok_or_else(|| L::t("theme.err.downloadFailed"))?;
                 install(&folder, &path, Some((&entry.id, &entry.version)))?
             }
             "import_theme_dialog" => {
@@ -180,10 +180,10 @@ impl Desktop {
             }
             "theme_file" => install(
                 &folder,
-                Path::new(args["path"].as_str().ok_or("缺少文件")?),
+                Path::new(args["path"].as_str().ok_or_else(|| L::t("theme.err.missingFile"))?),
                 None,
             )?,
-            _ => return Err("未知主题操作".into()),
+            _ => return Err(L::t("theme.err.unknownAction")),
         };
         self.core
             .update_settings(&json!({"Accent":id}))

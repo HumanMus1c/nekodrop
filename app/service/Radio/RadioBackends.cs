@@ -25,8 +25,11 @@ public enum ChipKind
 {
     /// <summary>Intel 22000 / AX210 / Bz families: nekodrop-radio.exe (iwxradio, from ForbiddenItlwm).</summary>
     Iwx,
-    /// <summary>Realtek RTL8852CE / RTL8852BE: winawdl's devourer radio, nekodrop-radio-rtl.exe. Monitor and inject only.</summary>
+    /// <summary>Realtek RTL8852CE / RTL8822CE / RTL8852BE: winawdl's devourer radio, nekodrop-radio-rtl.exe. Monitor and inject only.</summary>
     Rtl8852,
+    /// <summary>Realtek RTL8821CE (10EC:C821, Jaguar2 C8821C, 1T1R): the same devourer radio
+    /// over the register proxy, nekodrop-radio-rtl.exe. Monitor and inject only.</summary>
+    Rtl8821,
     /// <summary>Realtek RTL8832CU (USB, C8852C die): the same devourer radio over WinUSB,
     /// nekodrop-radio-rtl.exe --usb vid:pid. Monitor and inject only.</summary>
     Rtl8852Usb,
@@ -182,7 +185,7 @@ public static class RadioBackends
     public static RadioVendor VendorOf(ChipKind chip) => chip switch
     {
         ChipKind.Iwx => RadioVendor.Intel,
-        ChipKind.Rtl8852 or ChipKind.Rtl8852Usb or ChipKind.Rtl8821Usb or ChipKind.Rtw89 => RadioVendor.Realtek,
+        ChipKind.Rtl8852 or ChipKind.Rtl8821 or ChipKind.Rtl8852Usb or ChipKind.Rtl8821Usb or ChipKind.Rtw89 => RadioVendor.Realtek,
         ChipKind.Mt7902 or ChipKind.Mt7925 or ChipKind.Mt792x or ChipKind.Mt7927 => RadioVendor.MediaTek,
         _ => throw new NotSupportedException($"no vendor for chip {chip}"),
     };

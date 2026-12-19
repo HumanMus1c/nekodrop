@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Read-only Windows evidence. Resolve interface GUIDs locally; emit no aliases,
 // instance IDs, network addresses, account identifiers or arbitrary log lines.
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     ptr::{null, null_mut},
 };
 use windows_sys::{
+    core::GUID,
     Win32::{
         Devices::DeviceAndDriverInstallation::*,
         Foundation::{GetLastError, INVALID_HANDLE_VALUE},
         NetworkManagement::IpHelper::*,
         System::{Registry::*, Services::*},
     },
-    core::GUID,
 };
 
 fn wide(s: &str) -> Vec<u16> {
@@ -96,7 +96,11 @@ fn interfaces() -> (Value, HashMap<String, u32>) {
         for i in 0..count {
             let r = &*start.add(i as usize);
             map.insert(guid(r.InterfaceGuid), r.InterfaceIndex);
-            rows.push(json!({"ifIndex":r.InterfaceIndex,"Type":r.Type,"Mtu":r.Mtu,
+            let tap = matches!(
+                short(&r.Alias).to_ascii_lowercase().as_str(),
+                "nekodrop" | "nekodrop-tap" | "nekodrop-tap-backup" | "awdl0"
+            );
+            rows.push(json!({"ifIndex":r.InterfaceIndex,"tap":tap,"filter":r.InterfaceAndOperStatusFlags._bitfield & 2 != 0,"Type":r.Type,"Mtu":r.Mtu,
                 "OperStatus":r.OperStatus,"AdminStatus":r.AdminStatus,"MediaConnectState":r.MediaConnectState,
                 "PhysicalMediumType":r.PhysicalMediumType,"ReceiveLinkSpeed":r.ReceiveLinkSpeed,
                 "TransmitLinkSpeed":r.TransmitLinkSpeed,"InOctets":r.InOctets,"OutOctets":r.OutOctets,
@@ -147,13 +151,9 @@ pub(super) fn model_id(id: &str) -> Option<String> {
 }
 
 fn adapters(map: &HashMap<String, u32>) -> Value {
-    let net = GUID {
-        data1: 0x4d36e972,
-        data2: 0xe325,
-        data3: 0x11ce,
-        data4: [0xbf, 0xc1, 0x08, 0, 0x2b, 0xe1, 3, 0x18],
+    let set = unsafe {
+        SetupDiGetClassDevsW(null(), null(), null_mut(), DIGCF_PRESENT | DIGCF_ALLCLASSES)
     };
-    let set = unsafe { SetupDiGetClassDevsW(&net, null(), null_mut(), DIGCF_PRESENT) };
     if set == INVALID_HANDLE_VALUE as isize || set == 0 {
         return json!({"SetupDiGetClassDevsW_error":unsafe{GetLastError()}});
     }
@@ -161,7 +161,7 @@ fn adapters(map: &HashMap<String, u32>) -> Value {
     let mut result = json!({});
     let mut dev: SP_DEVINFO_DATA = unsafe { std::mem::zeroed() };
     dev.cbSize = size_of_val(&dev) as u32;
-    for i in 0..128 {
+    for i in 0..u32::MAX {
         if unsafe { SetupDiEnumDeviceInfo(set, i, &mut dev) } == 0 {
             let code = unsafe { GetLastError() };
             if code != 259 {
@@ -169,15 +169,31 @@ fn adapters(map: &HashMap<String, u32>) -> Value {
             }
             break;
         }
+        let class = match guid(dev.ClassGuid).as_str() {
+            "{4D36E972-E325-11CE-BFC1-08002BE10318}" => "Net",
+            "{42C93386-3172-4834-9A73-D5DBE38443F8}" => "WinAwdlRadio",
+            "{88BAE032-5A81-49F0-BC3D-A4FF138216D6}" => "USBDevice",
+            _ => continue,
+        };
         let Some(id) = property(set, &mut dev, SPDRP_HARDWAREID)
             .and_then(|v| model_id(&v.to_ascii_uppercase()))
         else {
             continue;
         };
+        // Match only the two bindings in driver/winusb/nekodrop_winusb.inf.
+        if class == "USBDevice"
+            && !matches!(
+                id.split("&REV_").next(),
+                Some(r"USB\VID_2357&PID_0150" | r"USB\VID_0BDA&PID_C820&MI_02")
+            )
+            && !(id.starts_with(r"USB\VID_0BDA&PID_C820&REV_") && id.ends_with("&MI_02"))
+        {
+            continue;
+        }
         let mut status = 0;
         let mut problem = 0;
         let cr = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, dev.DevInst, 0) };
-        let mut row = json!({"hardwareId":id,"DeviceDesc":property(set,&mut dev,SPDRP_DEVICEDESC),
+        let mut row = json!({"class":class,"hardwareId":id,"DeviceDesc":property(set,&mut dev,SPDRP_DEVICEDESC),
             "Service":property(set,&mut dev,SPDRP_SERVICE),"CONFIGRET":cr});
         if cr == 0 {
             row["status"] = json!(status);
@@ -194,22 +210,27 @@ fn adapters(map: &HashMap<String, u32>) -> Value {
                 "InfPath",
                 "InfSection",
             ] {
-                row[field] = reg(&key, field);
+                let value = reg(&key, field);
+                if field == "InfPath"
+                    && value.as_str().is_some_and(|s| s.contains(['/', '\\', ':']))
+                {
+                    continue;
+                }
+                row[field] = value;
             }
-            row["ifIndex"] = json!(
-                reg(&key, "NetCfgInstanceId")
-                    .as_str()
-                    .and_then(|s| map.get(&s.to_ascii_uppercase()))
-            );
+            row["ifIndex"] = json!(reg(&key, "NetCfgInstanceId")
+                .as_str()
+                .and_then(|s| map.get(&s.to_ascii_uppercase())));
         }
         rows.push(row);
-        if rows.len() >= 16 {
-            result["limit"] = json!(16);
-            break;
-        }
     }
     unsafe {
         SetupDiDestroyDeviceInfoList(set);
+    }
+    rows.sort_by_key(|d| (d["class"] == "Net", d["problem"] == 0));
+    if rows.len() > 16 {
+        result["omitted"] = json!(rows.len() - 16);
+        rows.truncate(16);
     }
     result["rows"] = json!(rows);
     result
@@ -217,24 +238,73 @@ fn adapters(map: &HashMap<String, u32>) -> Value {
 
 // Filter interfaces can precede physical cards. Join by GUID first and put
 // matched devices ahead of virtual adapters before applying the output bound.
-fn prioritize(rows: &mut [Value], devices: &Value) {
+fn prioritize(rows: &mut Vec<Value>, devices: &Value) {
     let physical = devices["rows"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|d| d["ifIndex"].as_u64())
         .collect::<Vec<_>>();
+    let faults = |r: &Value| {
+        ["InErrors", "OutErrors", "InDiscards", "OutDiscards"]
+            .iter()
+            .any(|k| r[*k].as_u64().unwrap_or(0) > 0)
+    };
+    let important = |r: &Value| {
+        physical.contains(&r["ifIndex"].as_u64().unwrap_or(0)) || r["tap"] == true || faults(r)
+    };
+    rows.retain(|r| {
+        important(r)
+            || (r["OperStatus"] != 6
+                && (r["OperStatus"] == 1
+                    || r["InOctets"].as_u64().unwrap_or(0) > 0
+                    || r["OutOctets"].as_u64().unwrap_or(0) > 0))
+    });
     rows.sort_by_key(|r| {
         let index = r["ifIndex"].as_u64().unwrap_or(0);
         (
             !physical.contains(&index),
-            r["Type"] != 71,
+            !important(r),
             r["OperStatus"] != 1,
+            r["filter"] == true,
+            r["Type"] != 71,
             index,
         )
     });
+    // Coalesce only healthy filter layers with identical status and counters.
+    let mut seen = std::collections::HashSet::new();
+    rows.retain_mut(|r| {
+        let keep = important(r);
+        let index = r["ifIndex"].take();
+        let obj = r.as_object_mut().unwrap();
+        let filter = obj.remove("filter") == Some(json!(true));
+        obj.remove("tap");
+        let unique = seen.insert(r.to_string());
+        r["ifIndex"] = index;
+        keep || !filter || unique
+    });
 }
 
+#[test]
+fn drop_idle_keep_physical_tap_and_errors() {
+    let mut rows = vec![
+        json!({"ifIndex":1,"OperStatus":6}),
+        json!({"ifIndex":2,"OperStatus":2}),
+        json!({"ifIndex":3,"OperStatus":2,"tap":true}),
+        json!({"ifIndex":4,"OperStatus":2,"InErrors":1}),
+        json!({"ifIndex":5,"OperStatus":1}),
+        json!({"ifIndex":6,"OperStatus":1,"filter":true}),
+        json!({"ifIndex":7,"OperStatus":2,"OutOctets":100}),
+        json!({"ifIndex":8,"OperStatus":2}),
+    ];
+    prioritize(&mut rows, &json!({"rows":[{"ifIndex":8}]}));
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["ifIndex"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [8, 3, 4, 5, 7]
+    );
+}
 #[test]
 fn retain_physical_interfaces_before_limits() {
     let mut rows = (1..=320)
@@ -261,9 +331,10 @@ pub(super) fn capture() -> Value {
     let (mut rows, ids) = interfaces();
     let devices = adapters(&ids);
     if let Some(all) = rows["rows"].as_array_mut() {
+        let total = all.len();
         prioritize(all, &devices);
-        let omitted = all.len().saturating_sub(256);
         all.truncate(256);
+        let omitted = total - all.len();
         rows["omitted"] = json!(omitted);
     }
     let mut svc = service();

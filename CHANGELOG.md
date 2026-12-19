@@ -1,8 +1,122 @@
 # Changelog / 更新日志
 
 > Release channels / 发布通道：
-> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v3.4.2`**（首个稳定基线为 `v0.1.22`）。
+> - **Stable（稳定版 / Latest）**：长期保留、经过稳定基线锁定的版本。当前稳定版为 **`v3.5.4`**（首个稳定基线为 `v0.1.22`）。
 > - **Preview（预览版 / Pre-release）**：持续迭代的预览版（客户端默认也会收到；取消勾选「包括预览版」就只收稳定版）；GitHub Releases 保留最新 5 个非稳定版（预览版、测试版），稳定版从 v2.8.0 起保留（已撤回的版本除外），历史 Git Tag 全部保留。
+
+---
+
+## v3.5.4 (Stable / 稳定版)
+
+### 中文
+- **Apple ID Plus 信任与联系人同步增强**：支持按需安装/卸载 Apple Root CA 信任、可选锁定请求头不回退、新增基于 App 专用密码的 iCloud CardDAV 联系人同步及 9 语言完整本地化。感谢 @luna-kaze（#596）。
+- **互传（MTA）自动解包实况照片**：接收小米/OPPO/vivo 等互传发来的 `*@olive.zip` 实况照片压缩包时自动安全解包并按静图优先保存。感谢 @projecthorizon993（#595，修复 #594）。
+- **多 Windows 会话防冲突、MT7922 Code 10 恢复与驱动库清理**：新增跨会话 `Global\nekodrop-ui` 单实例锁防止双会话抢占服务；交还厂商驱动遇到 Code 10 时（即使干净停止）自动触发设备重启并在必要时回退移除重扫以恢复 Wi-Fi/蓝牙；覆盖升级时自动清理 DriverStore 中未绑定的旧版 `winawdl_regproxy` 驱动包（#598）。
+- **信道切换空闲判定与 Win10 跃点超时修复**：仅多播的 AWDL 数据计数不再误刷新单播活跃时间（避免卡在信道 6 迟迟不回切），并将 `awdl0` 路由跃点等待上限延长至 30 秒。
+- **AirDrop 对端证书变更即时重探**：发送遇到 `receiver_changed` 时立即失效并重新探测该设备的缓存证书（#546）。
+- **GPUI 菜单动画、阴影与 Wi-Fi 错误提示优化**：修复展开侧栏点选选项时悬停底色闪灭与滑动指示条不跟手问题，优化弹出菜单双向动画与柔和投影，统一各下拉菜单悬停高亮；为 `unsupported-network:*`（如 WPA/WPA2 混合 `tkip-group`）补齐中文/多语言友好说明与路由器配置指引，并在 `nekodrop-diagnostics.txt` 中补充 `wifiError` 诊断字段（#591）；修正 BE200 延迟监听重启日志文案（#597）。
+
+### English
+- **Apple ID Plus trust & contacts sync:** add managed Apple Root CA trust on enable/uninstall, optional locked request headers without fallback, app-password iCloud CardDAV contact sync, and 9-locale translations. Thanks to @luna-kaze (#596).
+- **MTA Live Photo archive unpacking:** safely unpack incoming `*@olive.zip` Live Photo bundles on receive with still-image ordering and fallback. Thanks to @projecthorizon993 (#595, fixes #594).
+- **Multi-session guard, MT7922 Code 10 recovery & DriverStore cleanup:** enforce a machine-wide `Global\nekodrop-ui` single-instance mutex across Windows sessions; restart (and fall back to remove + rescan) the Wi-Fi device when vendor hand-back hits Code 10 even after a clean stop; prune stale unbound `winawdl_regproxy` packages from DriverStore on upgrade (#598).
+- **AWDL idle-channel check & Win10 metric timeout:** ignore multicast-only AWDL data frames when unicast counters are available so idle channel fallback is not blocked, and extend `awdl0` interface metric wait to 30 s.
+- **AirDrop stale peer certificate eviction:** immediately invalidate and re-probe a peer's cached TLS certificate after `receiver_changed` (#546).
+- **GPUI menu animation, shadows & Wi-Fi error localization:** smooth out expanded sidebar option-click crossfade and indicator glide, add bidirectional popup animations with flicker-free soft shadows and consistent dropdown hover rows, localize `unsupported-network:*` errors (such as `tkip-group`) with actionable guidance, include `wifiError` in exported diagnostics (#591), and clarify the BE200 late-listener restart log label (#597).
+
+---
+
+## v3.5.3 (Preview / 预览版)
+
+### 中文
+- **自动信道选择修复**：当对端 iPhone 的 AWDL 信道序列同时出现 44 与 149（或手机自身 Wi-Fi 与 AWDL 同在 149）时，优先选择对端停留时隙更多的 5 GHz 信道，不再在 149 为主时误切到 44（#590）。
+- **Apple ID Plus 开关立即生效**：在设置中切换 Apple ID Plus 后立即保存生效，避免未点保存直接点登录时仍启动标准 Apple ID 助手。感谢 @AllureLove98（#587）。
+- **输入框 IME 组字修复**：中文/日文等输入法在输入框组字期间，退格、删除、方向键、Home/End、回车和 Esc 交还输入法处理，不再打断组字。感谢 @AllureLove98（#588）。
+- **启动外观预加载**：在创建主窗口前先读取已保存的深色模式、主题、字体与卡片圆角并激活调色板，消除启动瞬间闪白。感谢 @AllureLove98（#589）。
+
+### English
+- **Auto-channel selection fix:** when a peer's AWDL channel sequence contains both 44 and 149 (or shares 149 with its Wi-Fi slots), pick the 5 GHz channel with more AWDL slots instead of always forcing 44 (#590).
+- **Immediate Apple ID Plus toggle:** persist `AppleIdPlusOn` immediately when toggled so starting sign-in before clicking Save launches the selected helper. Thanks to @AllureLove98 (#587).
+- **IME composition preservation:** leave Backspace, Delete, arrow keys, Home, End, Enter and Escape to the platform IME while composition is active in text inputs. Thanks to @AllureLove98 (#588).
+- **Startup appearance restore:** load the saved color mode, theme, font and card radius before opening windows to avoid an initial light-theme flash. Thanks to @AllureLove98 (#589).
+
+---
+
+## v3.5.2 (Preview / 预览版)
+
+### 中文
+- 在「设置 → 网卡与高级」顶部，固定信道和 AirDrop 5 GHz 频宽现在放在一起。支持手动调整的网卡只显示可用档位，选择会按网卡型号保存。
+- 默认选「自动」，沿用原来的启动频宽。RTL8821CE 和 RTL8821CU 在 5 GHz 下默认使用 40 MHz，也可手动选 20 MHz。2.4 GHz 仍使用 20 MHz。
+- MCP 排障报告增加频宽设置值，0 表示自动。
+
+### English
+- Pinned channel and AirDrop 5 GHz channel width now appear together at the top of Settings → Card & advanced. The width menu lists only supported choices and saves the selection per adapter model.
+- Auto keeps the existing startup width. RTL8821CE and RTL8821CU default to 40 MHz on 5 GHz, with 20 MHz available manually. The 2.4 GHz width stays at 20 MHz.
+- MCP reports include the configured width. A value of 0 means Auto.
+
+---
+
+## v3.5.1 (Preview / 预览版)
+
+### 中文
+- **Apple ID Plus（高级数据保护 / AIDV CMS 解析修复）**：在 Apple ID Plus 独立助手中先按 BER/DER CMS SignedData 规范解包封装内容再解析 Plist，修复部分账号登录时出现 `InvalidXmlUtf8` / `0x82` 解析失败的问题（#557）；标准 Apple ID 助手保持不变。感谢 @AllureLove98（#586）。
+- **Windows mDNS 与 Bonjour 共存修复**：
+  - 恢复 Windows 服务在启动 `awdld` 后将 `awdl0` IPv4/IPv6 接口跃点数设为 `9999`，避免 Wintun 默认跃点数（5）抢占组播路由并干扰 Apple Bonjour（`mDNSResponder`）。感谢 @pedestrian139（#584）。
+  - Windows 下 `nekodrop-airdrop` 的 mDNS 与临时回包 socket 严格绑定到 `awdl0` 链路本地 IPv6 地址（不再监听全网卡 `[::]:5353`），并在 `awdl0` 地址轮换与接口重连时自动重绑。感谢 @pedestrian139（#585）。
+- **互传联盟旧版 v1 独立发现（实验性，默认关闭）**：新增内置模块 `mtav1`，支持通过 BLE 识别 vivo、iQOO、荣耀、魅族、联想、三星、华硕、中兴等旧版互传联盟 v1 设备并自动与 OPPO 互传（v2）去重；当前阶段仅发现识别，暂不支持发送和接收。感谢 @HumanMus1c（#561、#538）。
+- **服务日志防刷屏修复**：在 Rust 服务中补回 `awdld` 重复 `unhandled frame` 告警的每分钟汇总限流（首条输出后每分钟汇总条数），避免高频告警淹没 `service.log` 与 MCP 诊断缓冲区（#537）。
+
+### English
+- **Apple ID Plus (AIDV CMS parsing fix):** decode the BER/DER CMS SignedData encapsulated content before parsing the plist in the isolated Apple ID Plus helper, fixing `InvalidXmlUtf8` / `0x82` sign-in failures (#557) while leaving the standard Apple ID helper unchanged. Thanks to @AllureLove98 (#586).
+- **Windows mDNS & Bonjour coexistence:**
+  - Restore setting `awdl0` IPv4/IPv6 `InterfaceMetric` to `9999` after starting `awdld` in the Rust service so Wintun's default metric (`5`) does not hijack multicast routes from Apple Bonjour (`mDNSResponder`). Thanks to @pedestrian139 (#584).
+  - Bind Windows `nekodrop-airdrop` mDNS and ephemeral sockets strictly to `awdl0`'s scoped link-local IPv6 address instead of wildcard `[::]:5353`, rebinding automatically on address rotation and link recovery. Thanks to @pedestrian139 (#585).
+- **Experimental legacy MTA v1 discovery (opt-in, off by default):** add standalone built-in module `mtav1` for BLE discovery, brand recognition (vivo, iQOO, Honor, Meizu, Lenovo, Samsung, etc.) and OPPO Share (v2) deduplication. Discovery only in this preview; transfers follow in later updates. Thanks to @HumanMus1c (#561, #538).
+- **Service log rate-limiting:** restore per-minute aggregation for repetitive `awdld` `unhandled frame` warnings in the Rust service so noisy links do not flood `service.log` or evict MCP diagnostic history (#537).
+
+---
+
+## v3.5.0 (Stable / 稳定版)
+
+### 中文
+- MCP 排障报告顶部新增速览：版本、Windows Build、无线网卡、模式与信道、在线协议、近 10 分钟分类事件。传输阶段和日志标出与采集时刻相差的秒数。
+- 开启 MCP 后可回查最近 60 分钟的分类日志，最多 8192 条。报告列出实际覆盖时间，同类事件合并展示次数和首末时间；可按起止时间查询单条事件。
+- 报告补充被接管网卡的驱动版本、启动状态和问题码，折叠重复过滤接口，省略未启用协议的默认缓冲区，保留手动修改项。
+- 新增 Realtek RTL8821CE（10EC:C821）实验性按需模式支持。感谢 @yarkono-lab（#565）。
+
+### English
+- MCP reports open with the version, Windows build, wireless adapter, mode and channel, online protocols and ten-minute event count. Transfer stages and log entries show time relative to capture.
+- Query up to 8,192 classified events from the last hour while MCP is enabled. Reports show actual coverage and group repeats with counts and first/last timestamps. Filter individual events by start and end time.
+- Reports include driver versions, start status and problem codes for claimed adapters. Duplicate filter interfaces and inactive buffer defaults are omitted; custom values stay visible.
+- Experimental on-demand support for Realtek RTL8821CE (10EC:C821). Thanks to @yarkono-lab (#565).
+
+## v3.4.4 (Stable / 稳定版)
+
+### 中文
+- 商店插件现在可以在侧栏提供自己的原生应用。支持多页切换、表单输入、勾选框、操作列表、指标和进度。商店增加[开发文档](https://github.com/zheznanohana/nekodrop-store/blob/main/DEVELOPERS.md)和 Rust 示例。
+- 从商店更新「竞速」至 1.0.4。七种协议同框显示，未开启的协议置灰。「我的成绩」可翻阅本机记录；底部「打开榜单」直达官网。上传配置需单独勾选，已发布的成绩也可以补传或撤回配置。
+- 竞速榜支持九种语言，也可按同时或按需模式筛选。小米扫码只计接收，小米 Lyra 可计收发。
+- 安装和补齐网卡固件时，若上游下载失败，自动尝试 Gitee 备用源，仍按内置 SHA-256 校验。
+- 合入 #577 的九语言界面改进。修正 MediaTek 简写日志在诊断时间线上漏报已发现 AWDL 帧的问题（#576）。
+
+### English
+- Store plugins can now build native sidebar apps with multiple screens, forms, checkboxes, lists, metrics and progress. See the [developer guide](https://github.com/zheznanohana/nekodrop-store/blob/main/DEVELOPERS.md) in the store.
+- Update Race to 1.0.4 in the store for all seven protocols, local history, a leaderboard shortcut and optional tuning profiles. You can now attach a profile after uploading a score or withdraw it separately.
+- The leaderboard supports nine languages and filters by concurrent or on-demand mode. Xiaomi QR is receive-only; Lyra supports both directions.
+- Wi-Fi firmware downloads now fall back to Gitee and verify the same built-in SHA-256 hashes.
+- Localized desktop messages in all nine languages (#577). Fixed missing MediaTek AWDL counters in discovery reports (#576).
+
+---
+
+## v3.4.3 (Stable / 稳定版)
+
+### 中文
+- 修复 AirDrop 竞速传输完成后提示「传输计数不一致」的问题。发送和接收只统计文件内容，归档头、元数据和填充不再计入进度或速度。
+- 竞速沿用 1,000,000,000 字节样本与 SHA-256 校验。原有竞速文件可直接复用，在插件商店更新「竞速」后重新跑一次即可。
+
+### English
+- Fixed AirDrop races ending in a byte count mismatch. Progress and speed now count file contents on both ends, excluding archive headers, metadata and padding.
+- The 1,000,000,000-byte sample and SHA-256 checks are unchanged. Update Race in the plugin store and run again with your existing file.
 
 ---
 

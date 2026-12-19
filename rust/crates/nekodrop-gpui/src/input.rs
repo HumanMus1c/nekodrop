@@ -327,6 +327,14 @@ impl Render for Edit {
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, _win, cx| {
                 let edit = s;
                 let key = e.keystroke.key.as_str();
+                // During IME composition these keys belong to the input method.
+                // Editing here would also mutate the marked text before the
+                // platform sends its replacement or commit.
+                if edit.marked.is_some()
+                    && matches!(key, "backspace" | "delete" | "left" | "right" | "home" | "end" | "enter" | "escape")
+                {
+                    return;
+                }
                 let end = edit.text.encode_utf16().count();
                 let selected = edit.bytes(edit.selection.clone());
                 match (e.keystroke.modifiers.control, key) {

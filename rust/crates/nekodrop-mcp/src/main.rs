@@ -191,7 +191,7 @@ fn tools() -> Value {
     drop(add);
     let mut query = |name: &str, description: &str, mut properties: Value| {
         properties["limit"] = json!({"type":"integer","minimum":1,"maximum":50,"default":20});
-        properties["offset"] = json!({"type":"integer","minimum":0,"maximum":512,"default":0});
+        properties["offset"] = json!({"type":"integer","minimum":0,"maximum":if name=="log_query" {8192} else {512},"default":0});
         list.push(
             json!({"name":name,"description":description,"annotations":{"readOnlyHint":true},
             "inputSchema":{"type":"object","properties":properties,"additionalProperties":false}}),
@@ -199,8 +199,8 @@ fn tools() -> Value {
     };
     query("history_query","Search persisted transfers, newest first. Date YYYY-MM-DD as stored. Returns time, bytes, status and error category.",
         json!({"date":{"type":"string","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},"direction":{"enum":["sent","received","all"]},"status":{"enum":["done","failed","cancelled","declined","all"]}}));
-    query("log_query","Classified service and protocol diagnostics since MCP activation, newest first. Use overview.trace for transfer stages.",
-        json!({"since_ms":{"type":"integer","minimum":0},"source":{"enum":["all","service","airdrop","localsend","mta","xiaomi","xiaomi-lyra","huaweishare","quickshare"]},"category":{"enum":["all","certificate","timeout","peer_changed","permission","storage","connection","radio","authentication","failure","warning","stopped","start_failed"]}}));
+    query("log_query","Individual classified events, newest first. Last 60 minutes since MCP activation, up to 8192. Use inclusive since_ms and until_ms; check window for coverage. Use overview.trace for transfer stages.",
+        json!({"until_ms":{"type":"integer","minimum":0},"since_ms":{"type":"integer","minimum":0},"source":{"enum":["all","service","airdrop","localsend","mta","xiaomi","xiaomi-lyra","huaweishare","quickshare"]},"category":{"enum":["all","certificate","timeout","peer_changed","permission","storage","connection","radio","authentication","failure","warning","stopped","start_failed"]}}));
     json!({"tools":list})
 }
 fn search(q: &str) -> Vec<Value> {

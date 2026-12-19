@@ -205,7 +205,7 @@ impl Ui {
         cx.spawn(async move |weak, cx| {
             let outcome = rx
                 .await
-                .unwrap_or_else(|_| Err("后台任务已停止".to_string()));
+                .unwrap_or_else(|_| Err(L::t("err.backgroundStopped")));
             if let Err(error) = outcome {
                 let _ = weak.update(cx, |s, cx| {
                     if let Some(field) = s
@@ -371,7 +371,7 @@ impl Ui {
                             INK,
                         )))
                         .child(click(
-                            button(440., y, 64., 32., "选择…", false),
+                            button(440., y, 64., 32., L::t("store.pickFolder"), false),
                             token,
                             cx,
                             move |_, w, cx| {

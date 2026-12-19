@@ -293,7 +293,7 @@ fn cmd_verify_manifests(root: &Path) -> ExitCode {
 
 /// External winawdl rtlradio PCIe IDs that live in regproxy INF but have no in-tree radio.json.
 fn is_external_rtlradio_pci(vid: &str, pid: &str) -> bool {
-    vid == "10EC" && matches!(pid, "B852" | "B85B" | "C822" | "C852")
+    vid == "10EC" && matches!(pid, "B852" | "B85B" | "C821" | "C822" | "C852")
 }
 
 /// Extracts uppercase `(VID, PID)` pairs from `PCI\VEN_XXXX&DEV_YYYY` tokens in an INF file.
@@ -582,7 +582,7 @@ fn cmd_export_locale_source(path: &Path) -> std::process::ExitCode {
 
 fn cmd_selftest() -> std::process::ExitCode {
     nekodrop_transfer::time::register_exif_time_reader(nekodrop_media::exif::read_shooting_time);
-    if nekodrop_core::APP_VERSION != "3.4.2" {
+    if nekodrop_core::APP_VERSION != "3.5.4" {
         eprintln!("nekodrop-cli selftest failed: APP_VERSION");
         return std::process::ExitCode::FAILURE;
     }

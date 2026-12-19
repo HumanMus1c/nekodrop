@@ -55,18 +55,20 @@ fn channel_tip(wifi: &serde_json::Value, demo: bool) -> String {
 }
 
 impl Ui {
-    pub fn quick_menu(&self, root: Div, w: &Window, cx: &mut Context<Self>) -> Div {
-        let Some(start) = self.quick_popup else {
+    pub fn quick_menu(&self, mut root: Div, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let open = self.quick_popup.is_some();
+        let p = motion::glide_to(
+            w,
+            cx,
+            "quick-popup",
+            if open { 1. } else { 0. },
+            self.still,
+            if open { 0.21 } else { 0.15 },
+        );
+        if !open && p <= 0.005 {
             return root;
-        };
-        let fade = if self.still {
-            1.
-        } else {
-            (start.elapsed().as_secs_f32() / 0.15).min(1.)
-        };
-        if fade < 1. {
-            w.request_animation_frame()
         }
+        let (surface, content) = motion::popup_alphas(p);
         let allow = self.options.first() == Some(&true);
         let auto = self.state.auto_accept.as_str();
         let accept = matches!(auto, "contacts" | "everyone");
@@ -104,7 +106,7 @@ impl Ui {
                         confirm::open(
                             cx,
                             w,
-                            "允许自动接收所有人发送的文件？",
+                            L::t("recv.autoAcceptAsk"),
                             L::t("dialog.confirm"),
                             move |s, _cx| {
                                 s.dispatch(live::Action::Settings(auto_patch(!accept)))
@@ -187,7 +189,7 @@ impl Ui {
             y += 32.;
         }
         }
-        let status = if lan_only { "LAN · 小米互传".to_string() } else { channel_tip(wifi, self.demo) };
+        let status = if lan_only { format!("LAN · {}", L::t("mx.tag")) } else { channel_tip(wifi, self.demo) };
         menu = menu
             .child(at(12., y + 8., 238., 1.).bg(rgb(EDGE)))
             .child(
@@ -207,19 +209,36 @@ impl Ui {
                     s.dispatch(live::Action::Report)
                 },
             ));
-        root.child(div().absolute().size_full().occlude().on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|s, _, _, cx| {
-                s.quick_popup = None;
-                cx.notify()
-            }),
-        ))
-        .child(
-            panel(if skin::mac(){188.}else{134.}, 44.-6.*(1.-motion::ease(fade)), 264., y + 54., 12., BG)
-                .occlude()
-                .shadow_lg()
-                .opacity(fade)
-                .child(menu),
+        if open {
+            root = root.child(div().absolute().size_full().occlude().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    s.quick_popup = None;
+                    cx.notify()
+                }),
+            ));
+        }
+        let full_h = y + 54.;
+        let cur_h = full_h * (0.92 + 0.08 * p);
+        let mut bg = rgb(BG);
+        bg.a *= surface;
+        let mut edge = rgb(EDGE);
+        edge.a *= surface;
+        root.child(
+            at(
+                if skin::mac() { 188. } else { 134. },
+                44. - 8. * (1. - p),
+                264.,
+                cur_h,
+            )
+            .bg(bg)
+            .rounded(px(12.))
+            .border_1()
+            .border_color(edge)
+            .overflow_hidden()
+            .shadow(motion::popup_shadow(p))
+            .when(open, |d| d.occlude())
+            .child(menu.opacity(content)),
         )
     }
 }

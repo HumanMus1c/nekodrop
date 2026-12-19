@@ -37,7 +37,8 @@ a card or administrator rights.
 | **Realtek RTL8852CE** | `10EC:C852` | **built-in (on-demand)** | Native dual-binary backend (`nekodrop-radio-rtl.exe`, from winawdl/devourer) is built and offline-tested in CI; awaiting real-hardware confirmation inside nekodrop. See below. |
 | **Realtek RTL8922AE** | `10EC:8922` | **built-in, experimental (on demand)** | The Linux `rtw89` port (`nekodrop-radio-rtw89.exe`) has passed two-way AirDrop tests with an iPhone. See the [RTL8922AE guide](RTL8922AE.md) for firmware, Block Ack and benchmarks. |
 | **Realtek RTL8822CE** | `10EC:C822` | **built-in, experimental (on demand)** | Wi-Fi 5 card on `nekodrop-radio-rtl.exe` (devourer, 88xx ring plane). Two-way AirDrop with an iPhone tested on one PC ([#462](https://github.com/zheznanohana/nekodrop/pull/462)). |
-| Other Realtek (RTL8852AE, RTL8851BE, RTL8821CE…) | `10EC:*` | low | These chips need a user-mode Windows radio backend. |
+| **Realtek RTL8821CE** | `10EC:C821` | **built-in, experimental (on demand)** | Wi-Fi 5 card on `nekodrop-radio-rtl.exe` (devourer, Jaguar2/8821C 1T1R on the 88xx ring plane). Firmware boot, PHY/RF init, RX and pcap verified on one Lenovo YOGA 530-14ARR / Windows 10 22H2; two-way AirDrop with a Mac confirmed by the contributor (#565). |
+| Other Realtek (RTL8852AE, RTL8851BE) | `10EC:*` | low | These chips need a user-mode Windows radio backend. |
 | MediaTek MT7921/7922/7925/7902, AMD RZ608/616/717 | `14C3:*` | low (long project) | No user-mode Windows driver exists. Would be a port of Linux `mt76` (registers, DMA, firmware, power) with nobody here owning the hardware. |
 | Qualcomm (FastConnect 6800/6900/7800), Atheros | `17CB:*` `168C:*` | low | No user-mode Windows driver path. |
 | Broadcom | `14E4:*` | very low | No open driver path on Windows. |

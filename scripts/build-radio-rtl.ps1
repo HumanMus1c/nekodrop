@@ -41,6 +41,11 @@ if ($LASTEXITCODE -ne 0) { throw 'RTL Windows 10 patch failed' }
 & python -I "$PSScriptRoot\patch-radio-8821cu.py" $winawdl
 if ($LASTEXITCODE -ne 0) { throw 'RTL8821CU patch failed' }
 
+# RTL8821CE (10EC:C821): Jaguar2/8821C PCIe over the same 88xx Windows regproxy
+# plane. Last, because it edits files the 8822C and 8821CU patches also touch.
+& python -I "$PSScriptRoot\patch-radio-c821.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8821CE patch failed' }
+
 $vcpkgCandidates = New-Object System.Collections.Generic.List[string]
 foreach ($c in $env:VCPKG_ROOT, $env:VCPKG_INSTALLATION_ROOT, 'C:\vcpkg') {
   if ($c) { $vcpkgCandidates.Add($c) }

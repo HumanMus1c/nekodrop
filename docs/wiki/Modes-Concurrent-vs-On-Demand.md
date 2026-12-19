@@ -59,7 +59,7 @@ MediaTek 的 **MT7902**、**MT7925 / RZ717**、**MT7922 / RZ616**（钻石级，
 
 - **Intel BE200**：同时模式会导致固件崩溃，目前关闭，选了也会按需运行（[#153](https://github.com/zheznanohana/nekodrop/issues/153)）。
 - **MediaTek MT7921 / RZ608、MT7927 / RZ738**：仅按需运行。
-- **所有 Realtek PCIe 网卡**（RTL8852CE、RTL8852BE、RTL8822CE、RTL8922AE、RTL8922AE-VS）：仅按需运行。
+- **所有 Realtek PCIe 网卡**（RTL8852CE、RTL8852BE、RTL8822CE、RTL8821CE、RTL8922AE、RTL8922AE-VS）：仅按需运行。
 - **受支持的 Realtek USB 网卡**（**RTL8832CU** Gold、**RTL8821CU** 实验性）：通过 WinUSB 按需接管，传完交还厂商驱动。
 
 在这些卡上选了同时模式，nekodrop 也会自动按需运行并显示「当前按需运行」，这不是故障。

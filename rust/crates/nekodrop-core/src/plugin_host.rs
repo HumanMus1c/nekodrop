@@ -35,7 +35,7 @@ pub fn call_required_permission(call_name: &str) -> Option<&'static str> {
         "clipboard" => Some(permissions::CLIPBOARD),
         "read_clipboard" => Some(permissions::CLIPBOARD_READ),
         "show_dialog" => Some(permissions::DIALOG),
-        "set_bar" | "race_state" => Some(permissions::UI_BAR),
+        "set_bar" | "set_page" | "race_state" => Some(permissions::UI_BAR),
         "set_menu" => Some(permissions::UI_MENU),
         "ble_scan"
         | "ble_advertise"

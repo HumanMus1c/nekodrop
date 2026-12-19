@@ -597,7 +597,7 @@ impl Ui {
         let footer=height-56.;
         let viewport=(footer-top).max(1.);
         d=d.child(at(left+16.,top-32.,508.,32.).flex().items_center()
-            .child(strong(label(navigation::title(self.tab),20.,INK))));
+            .child(strong(label(self.state.apps.page(self.tab).map(|p|p.name.clone()).unwrap_or_else(||navigation::title(self.tab)),20.,INK))));
         if !self.state.themes.is_empty() {
             d = d.on_drop(cx.listener(|s, drop: &ExternalPaths, _, cx| {
                 let paths = Self::paths(drop);
@@ -631,9 +631,14 @@ impl Ui {
                 .child(cards.on_scroll_wheel(cx.listener(Self::wheel))),
         )
         .child(self.scrollbar(546., 5., top, viewport, thumb, cx));
-        if self.tab == 8 || self.tab == 9 {
-            let message = if self.tab==9 { self.state.race["notice"].as_str().unwrap_or("").to_owned() } else if self.prefs.message.is_empty() { L::t("mcp.immediate") } else { self.prefs.message.clone() };
-            return root.child(d.child(txt(16.,footer+28.,402.,message,12.,SUB))
+        if self.tab == 8 || self.tab >= apps::FIRST {
+            if self.tab >= apps::FIRST {
+                d=self.app_footer(d,footer,cx);
+            }else{
+                let message=if self.prefs.message.is_empty(){ L::t("mcp.immediate") }else{ self.prefs.message.clone() };
+                d=d.child(txt(16.,footer+28.,402.,message,12.,SUB));
+            }
+            return root.child(d
                 .child(click(button(446.,footer+12.,90.,32.,L::t("mcp.done"),true),91207,cx,|s,w,cx|{
                     if let Some(parent)=s.nav.parent.clone(){
                         w.defer(cx,move|w,cx|{let _=parent.update(cx,|ui,cx|ui.navigate(None,w,cx));});
@@ -698,15 +703,21 @@ impl Ui {
             _ => self.prefs.general.ui_font.as_ref().unwrap_or(&self.state.ui_font),
         };
         let selected = choices.iter().position(|(c, _)| c == current).unwrap_or(0);
-        let mut menu = panel(520. - width, y, width, h, 6., CARD).shadow_md().occlude().id(("settings-menu", which as usize)).overflow_y_scroll();
+        let mut menu = panel(520. - width, y, width, h, 6., CARD)
+            .shadow(motion::popup_shadow(1.))
+            .occlude()
+            .id(("settings-menu", which as usize))
+            .overflow_y_scroll();
         for (i, (code, name)) in choices.into_iter().enumerate() {
             let sel = i == selected;
             let mut row = at(4., 4. + i as f32 * 28., width - 8., 28.).rounded(px(5.));
             if sel {
                 row = row.bg(rgb(TINT));
+            } else {
+                row = row.hover(|s| s.bg(rgb(TINT)));
             }
             let id = 94600 + which as usize * 100 + i;
-            let entry = click(row, id, cx, move |s, _, _| {
+            let entry = press(row, id, cx, move |s, _, _| {
                 if font_menu {
                     s.prefs.general.ui_font = Some(code.clone());
                 } else if which == 0 {

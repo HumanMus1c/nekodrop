@@ -22,7 +22,7 @@ static PAIRING: Mutex<Option<XiaomiSharePairing>> = Mutex::new(None);
 fn pairing() -> Result<std::sync::MutexGuard<'static, Option<XiaomiSharePairing>>, String> {
     PAIRING
         .lock()
-        .map_err(|_| "小米互传配对状态不可用".to_owned())
+        .map_err(|_| L::t("mx.err.pairingUnavailable"))
 }
 
 pub(crate) fn reset_pairing() {
@@ -60,7 +60,7 @@ pub(crate) fn pairing_info(core: &CoreRuntime, args: &Value) -> Result<Value, St
     let mut state = pairing()?;
     if !core.module_enabled(nekodrop_core::modules::Modules::XIAOMI) {
         *state = None;
-        return Err("小米互传模块未安装".into());
+        return Err(L::t("mx.err.notInstalled"));
     }
     let pairing = state.get_or_insert_with(XiaomiSharePairing::default);
     if pairing.pairing().is_none() {
@@ -430,7 +430,7 @@ impl Render for Pairing {
                     348.,
                     50.,
                     30.,
-                    if reveal { "隐藏" } else { "显示" }.to_owned(),
+                    L::t(if reveal { "mx.hideKey" } else { "mx.showKey" }),
                     false,
                 ),
                 981,

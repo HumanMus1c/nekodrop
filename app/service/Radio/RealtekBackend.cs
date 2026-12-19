@@ -12,7 +12,7 @@ public sealed class RealtekBackend : IVendorBackend
     public string VendorId => "10EC";
     /// <summary>TP-Link sells the RTL8832CU (C8852C die) under its own USB VID.</summary>
     public IReadOnlyList<string> UsbVendorIds { get; } = ["2357", "0BDA"];
-    public IReadOnlyList<IChipModule> Chips { get; } = [new Rtl8852Chip(), new Rtl8852UsbChip(), new Rtl8821UsbChip(), new Rtw89Chip()];
+    public IReadOnlyList<IChipModule> Chips { get; } = [new Rtl8852Chip(), new Rtl8821Chip(), new Rtl8852UsbChip(), new Rtl8821UsbChip(), new Rtw89Chip()];
 
     public IReadOnlyList<string> BuildArgs(IChipModule chip, RadioStart s)
     {
@@ -32,6 +32,19 @@ public sealed class Rtl8852Chip : IChipModule
     public ChipTraits Traits { get; } = new() { Stop = RadioStop.ExitsOnPipeClose };
     /// <summary>Only awdld's side of the high-throughput mode reaches this card.</summary>
     public RadioOptions Supported(AdapterProfile profile) => RadioOptions.HighThroughput;
+}
+
+/// <summary>RTL8821CE (10EC:C821, Jaguar2 C8821C, 1T1R): the same devourer radio over
+/// the register-proxy BAR2. No HE80 and one spatial stream (awdld -s 1); unlike the
+/// USB sibling the PCIe radio is found by its instance ID, so it takes no --usb.</summary>
+public sealed class Rtl8821Chip : IChipModule
+{
+    public ChipKind Kind => ChipKind.Rtl8821;
+    public RadioVendor Vendor => RadioVendor.Realtek;
+    public string ExeName => "nekodrop-radio-rtl.exe";
+    public ChipTraits Traits { get; } = new() { Stop = RadioStop.ExitsOnPipeClose, SingleStream = true };
+    public RadioOptions Supported(AdapterProfile profile) => RadioOptions.None;
+    public RadioStart Adapt(RadioStart s) => s with { Width = s.Channel > 14 ? 40 : 20 };
 }
 
 /// <summary>RTL8832CU (USB, C8852C die): the same devourer radio, opening the adapter over WinUSB.</summary>

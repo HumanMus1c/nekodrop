@@ -1,6 +1,6 @@
 # AI 助手 · MCP
 
-[v3.4.2 Stable](https://github.com/zheznanohana/nekodrop/releases/tag/v3.4.2)
+[v3.5.0 Stable](https://github.com/zheznanohana/nekodrop/releases/tag/v3.5.0)
 
 简体中文 · [English](MCP-en)
 
@@ -31,7 +31,7 @@ args = ["--stdio"]
 ## 查询日志与收发历史
 
 - “上周五最后一次发送失败是什么时候？”用 `history_query` 查询本机历史，可按日期（YYYY-MM-DD）、方向（sent / received）和结果（done / failed / cancelled / declined）筛选。返回时间、方向、字节数、类型和错误分类。
-- “刚才是证书问题还是超时？”用 `log_query` 查询本次启用 MCP 后的服务和协议诊断，按 source、category、since_ms 筛选。最近 256 条分类记录，关闭 MCP 清空。
+- “刚才是证书问题还是超时？”用 `log_query` 查询本次启用 MCP 后的服务和协议诊断，按 source、category 和时间范围（含 since_ms、until_ms 两端）筛选。保留最近 60 分钟，最多 8192 条，关闭 MCP 清空。报告速览统计近 10 分钟采到的分类事件，01 显示实际覆盖秒数、容量截断和未展示组数。10 按来源、事件、分类、代码和信号归并，展示最近 32 组；用 log_query 分页查单条记录。同组首末时间不代表故障持续时间。
 - 每次默认返回 20 条，limit 最大 50，按 next_offset 继续。用 `overview` 的 trace 核对传输阶段，`audit` 查看 AI 修改记录。
 
 ## 传输测试

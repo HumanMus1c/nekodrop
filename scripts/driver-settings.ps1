@@ -12,6 +12,9 @@ $DriverSettings = @{
   # The cards the radio drives (iwxradio/src/cards.h): Qu/QuZ CNVi, AX200,
   # AX210 family, the Bz AX203, experimental BE200/BE201 and the Ma AX211.
   DeviceIds    = @('43F0', 'A0F0', '02F0', '06F0', '34F0', '3DF0', '4DF0', '2723', '2725', '272B', '7A70', '7AF0', '51F0', '51F1', '54F0', '7F70', '7740', 'A840', '7E40')
+  # Experimental Realtek PCIe card: RTL8821CE. The regproxy INF already binds the
+  # generic PCI\VEN_10EC&DEV_C821 hardware ID, so take-card/give-card find it too.
+  RtlDeviceIds = @('C821')
   TrustStores  = @('Root', 'TrustedPublisher')
 }
 
@@ -53,11 +56,14 @@ function Get-WifiCard {
     Where-Object {
       $id = $_.InstanceId
       $name = $_.FriendlyName
-      $id -like 'PCI\VEN_8086&DEV_*' -and
+      $intel = $id -like 'PCI\VEN_8086&DEV_*' -and
         ($DriverSettings.DeviceIds | Where-Object {
           if ($_ -eq 'A840') { $id -match '^PCI\\VEN_8086&DEV_A840(?=&|\\|$)' -and $name -notmatch '\bBE211\b' }
           else { $id -like "PCI\VEN_8086&DEV_$_*" }
         })
+      $realtek = $id -match '^PCI\\VEN_10EC&DEV_' -and
+        ($DriverSettings.RtlDeviceIds | Where-Object { $id -match "^PCI\\VEN_10EC&DEV_$_(?=&|\\|$)" })
+      $intel -or $realtek
     } |
     Select-Object -First 1
 }
@@ -142,7 +148,7 @@ public static extern bool CloseHandle(IntPtr h);
 
 function Show-WifiCardDriver {
   $card = Get-WifiCard
-  if (-not $card) { 'No supported Intel Wi-Fi card found.'; return }
+  if (-not $card) { 'No supported Intel or Realtek Wi-Fi card found.'; return }
   $service = (Get-PnpDeviceProperty -InstanceId $card.InstanceId `
                 -KeyName DEVPKEY_Device_Service).Data
   $inf = (Get-PnpDeviceProperty -InstanceId $card.InstanceId `
@@ -172,4 +178,15 @@ function Test-OtherNetwork {
   $others = Get-NetAdapter -Physical -ErrorAction SilentlyContinue |
     Where-Object { $_.Status -eq 'Up' -and $_.PnPDeviceID -notin $cardIds }
   [bool]$others
+}
+
+if ($MyInvocation.InvocationName -ne '.' -and ($args -contains '-SelfTest')) {
+  $fail = @()
+  $ok = 'PCI\VEN_10EC&DEV_C821&SUBSYS_C02417AA&REV_00'
+  if (-not ($DriverSettings.RtlDeviceIds | Where-Object { $ok -match "^PCI\\VEN_10EC&DEV_$_(?=&|\\|$)" })) { $fail += 'C821 not matched' }
+  $bad = 'PCI\VEN_10EC&DEV_C8210&SUBSYS_C02417AA&REV_00'
+  if ($DriverSettings.RtlDeviceIds | Where-Object { $bad -match "^PCI\\VEN_10EC&DEV_$_(?=&|\\|$)" }) { $fail += 'C8210 matched (5-digit PID)' }
+  if ($fail.Count) { $fail | ForEach-Object { Write-Error $_ }; exit 1 }
+  'driver-settings selftest: ok'
+  exit 0
 }
