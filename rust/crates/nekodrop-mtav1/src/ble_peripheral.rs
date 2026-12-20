@@ -7,6 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc::SyncSender, Arc};
+use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 use windows::core::GUID;
@@ -44,6 +45,7 @@ impl Drop for AdvertisedProvider {
 /// Active WinRT BLE GATT server and MTA v1 discovery advertisements. Stops on [`Drop`].
 pub struct BlePeripheral {
     _providers: Vec<AdvertisedProvider>,
+    started_at: Instant,
 }
 
 impl BlePeripheral {
@@ -87,6 +89,17 @@ impl BlePeripheral {
         eprintln!("mtav1: BLE peripheral started (sender_id={sender_id:04x}, name={device_name})");
         Ok(Self {
             _providers: vec![gatt_guard, adv3331, brand_adv, sr_adv],
+            started_at: Instant::now(),
+        })
+    }
+
+    pub fn needs_restart(&self) -> bool {
+        if self.started_at.elapsed() < Duration::from_secs(4) {
+            return false;
+        }
+        self._providers.iter().take(2).any(|p| {
+            p.provider.AdvertisementStatus()
+                == Ok(GattServiceProviderAdvertisementStatus::Aborted)
         })
     }
 }
@@ -338,6 +351,9 @@ fn handle_status_read(
         };
         let payload = serde_json::to_vec(&info).unwrap_or_default();
         let offset = req.Offset().unwrap_or(0) as usize;
+        if offset == 0 {
+            eprintln!("mtav1: BLE CHAR_STATUS read (state={})", info.state);
+        }
         let slice = payload.get(offset..).unwrap_or(&[]);
         if let Ok(buf) = write_ibuffer(slice) {
             let _ = req.RespondWithValue(&buf);
@@ -365,6 +381,10 @@ fn handle_p2p_write(
         if let Some(bytes) = raw {
             match decode_and_decrypt_p2p(&bytes, security) {
                 Ok(p2p) => {
+                    eprintln!(
+                        "mtav1: BLE CHAR_P2P write ssid={} port={}",
+                        p2p.ssid, p2p.port
+                    );
                     let _ = p2p_tx.send(p2p);
                 }
                 Err(e) => {
@@ -386,7 +406,9 @@ fn decode_and_decrypt_p2p(raw: &[u8], security: &BleSecurity) -> Result<P2pInfo,
             let cipher = security.derive_session_cipher(peer_key)?;
             info.ssid = cipher.decrypt(&info.ssid)?;
             info.psk = cipher.decrypt(&info.psk)?;
-            info.mac = cipher.decrypt(&info.mac)?;
+            if !info.mac.trim().is_empty() {
+                info.mac = cipher.decrypt(&info.mac)?;
+            }
         }
     }
     Ok(info)

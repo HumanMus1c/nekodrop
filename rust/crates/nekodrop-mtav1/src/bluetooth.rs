@@ -329,6 +329,11 @@ struct ReceiveContext {
     jobs: Arc<Mutex<HashMap<String, ActiveJob>>>,
 }
 
+fn asked_files_payload(file_name: &str, file_count: usize) -> Vec<String> {
+    let count = file_count.clamp(1, 1024);
+    vec![file_name.to_owned(); count]
+}
+
 fn run_receive_job(ctx: ReceiveContext, ask_rx: mpsc::Receiver<bool>) {
     let _ = init_winrt_mta();
     eprintln!(
@@ -343,11 +348,19 @@ fn run_receive_job(ctx: ReceiveContext, ask_rx: mpsc::Receiver<bool>) {
         fn drop(&mut self) {
             println!(
                 "{}",
+                json!({"event": "busy", "id": self.rx_id, "on": false})
+            );
+            println!(
+                "{}",
                 json!({"event": "radio_need", "id": self.rx_id, "on": false})
             );
             self.rx_busy.store(false, Ordering::Release);
         }
     }
+    println!(
+        "{}",
+        json!({"event": "busy", "id": ctx.rx_id, "on": true})
+    );
     println!(
         "{}",
         json!({"event": "radio_need", "id": ctx.rx_id, "on": true})
@@ -417,6 +430,7 @@ fn run_receive_job(ctx: ReceiveContext, ask_rx: mpsc::Receiver<bool>) {
                     "model": "MTA v1",
                     "name": offer.file_name,
                     "count": offer.file_count,
+                    "files": asked_files_payload(&offer.file_name, offer.file_count),
                     "total": offer.total_bytes,
                     "waits": waits
                 })
@@ -1063,6 +1077,17 @@ fn run_send_job(
     cancel: Arc<AtomicBool>,
     radio_gate: Arc<ServiceRadioGate>,
 ) -> SendOutcome {
+    struct SendBusyGuard {
+        id: String,
+    }
+    impl Drop for SendBusyGuard {
+        fn drop(&mut self) {
+            println!("{}", json!({"event": "busy", "id": self.id, "on": false}));
+        }
+    }
+    println!("{}", json!({"event": "busy", "id": id, "on": true}));
+    let _busy = SendBusyGuard { id: id.clone() };
+
     if let Err(e) = init_winrt_mta() {
         return SendOutcome::Failed(e);
     }
@@ -1348,6 +1373,14 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
         }
 
         let want_peripheral = discoverable && !paused && !radio_gate.is_concurrent();
+        if want_peripheral
+            && peripheral.as_ref().is_some_and(BlePeripheral::needs_restart)
+            && now >= periph_retry
+        {
+            eprintln!("mtav1: BLE peripheral provider aborted; restarting");
+            peripheral = None;
+            periph_retry = now + Duration::from_secs(2);
+        }
         if !want_peripheral && peripheral.is_some() {
             peripheral = None;
         } else if want_peripheral && peripheral.is_none() && now >= periph_retry {
@@ -1464,7 +1497,7 @@ pub fn run_with_args(args: &[String]) -> Result<()> {
                     eprintln!("mtav1: receiver busy, ignoring overlapping P2pInfo");
                     continue;
                 }
-                let rx_id = Uuid::new_v4().to_string();
+                let rx_id = format!("mv1r:{}", Uuid::new_v4().simple());
                 let cancel = Arc::new(AtomicBool::new(false));
                 let (ask_tx, ask_rx) = mpsc::sync_channel(1);
                 active_jobs.lock().unwrap().insert(
@@ -1646,6 +1679,16 @@ mod tests {
         let ssid = generate_warmup_ssid();
         assert!(ssid.starts_with("DIRECT-WU-"), "unexpected ssid: {ssid}");
         assert_eq!(ssid.len(), "DIRECT-WU-001122".len());
+    }
+
+    #[test]
+    fn asked_files_payload_preserves_name_and_count() {
+        assert_eq!(asked_files_payload("photo.jpg", 0), vec!["photo.jpg"]);
+        assert_eq!(asked_files_payload("photo.jpg", 1), vec!["photo.jpg"]);
+        assert_eq!(
+            asked_files_payload("clip.mp4", 3),
+            vec!["clip.mp4", "clip.mp4", "clip.mp4"]
+        );
     }
 
     #[test]

@@ -847,35 +847,18 @@ pub enum ReceiveOutcome {
 }
 
 #[derive(Debug, Default)]
-struct PinningCertVerifier {
-    pinned_der: Mutex<Option<Vec<u8>>>,
-}
+struct AcceptAnyMtaServerCert;
 
-impl ServerCertVerifier for PinningCertVerifier {
+impl ServerCertVerifier for AcceptAnyMtaServerCert {
     fn verify_server_cert(
         &self,
-        end_entity: &CertificateDer<'_>,
+        _end_entity: &CertificateDer<'_>,
         _intermediates: &[CertificateDer<'_>],
         _server_name: &ServerName<'_>,
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let mut guard = self
-            .pinned_der
-            .lock()
-            .map_err(|_| rustls::Error::General("cert pin mutex poisoned".into()))?;
-        match guard.as_ref() {
-            Some(expected) if expected.as_slice() == end_entity.as_ref() => {
-                Ok(ServerCertVerified::assertion())
-            }
-            Some(_) => Err(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::BadEncoding,
-            )),
-            None => {
-                *guard = Some(end_entity.as_ref().to_vec());
-                Ok(ServerCertVerified::assertion())
-            }
-        }
+        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -905,12 +888,12 @@ impl ServerCertVerifier for PinningCertVerifier {
 }
 
 #[allow(deprecated)]
-fn build_pinning_client_config() -> Arc<ClientConfig> {
+fn build_mta_client_config() -> Arc<ClientConfig> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     Arc::new(
         ClientConfig::builder()
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(PinningCertVerifier::default()))
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyMtaServerCert))
             .with_no_client_auth(),
     )
 }
@@ -1005,7 +988,7 @@ where
     F: FnOnce(&IncomingOffer) -> bool,
     P: FnMut(u64, u64),
 {
-    let tls_cfg = build_pinning_client_config();
+    let tls_cfg = build_mta_client_config();
     let tls_ws = connect_tls_with_retry(&tls_cfg, host, port, cancel)?;
     let ws_url = format!("wss://{host}:{port}/websocket");
     let (mut ws, _) =
@@ -1385,7 +1368,7 @@ fn extract_zip_to_folder(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::client::danger::ServerCertVerifier;
 
     #[test]
     fn download_requires_the_active_control_peer() {
@@ -1450,45 +1433,8 @@ mod tests {
             "cancelled"
         );
     }
-    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-    use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme};
-
-    #[derive(Debug)]
-    struct AcceptAnyCert;
-    impl ServerCertVerifier for AcceptAnyCert {
-        fn verify_server_cert(
-            &self,
-            _end_entity: &CertificateDer<'_>,
-            _intermediates: &[CertificateDer<'_>],
-            _server_name: &ServerName<'_>,
-            _ocsp_response: &[u8],
-            _now: UnixTime,
-        ) -> Result<ServerCertVerified, rustls::Error> {
-            Ok(ServerCertVerified::assertion())
-        }
-        fn verify_tls12_signature(
-            &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            Ok(HandshakeSignatureValid::assertion())
-        }
-        fn verify_tls13_signature(
-            &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, rustls::Error> {
-            Ok(HandshakeSignatureValid::assertion())
-        }
-        #[allow(deprecated)]
-        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            rustls::crypto::ring::default_provider()
-                .signature_verification_algorithms
-                .supported_schemes()
-        }
-    }
+    use rustls::pki_types::{ServerName, UnixTime};
+    use rustls::{ClientConfig, ClientConnection};
 
     #[test]
     fn prepared_zip_uses_indexed_stored_entries_without_data_descriptor() {
@@ -1543,7 +1489,7 @@ mod tests {
         let client_cfg = Arc::new(
             ClientConfig::builder()
                 .dangerous()
-                .with_custom_certificate_verifier(Arc::new(AcceptAnyCert))
+                .with_custom_certificate_verifier(Arc::new(AcceptAnyMtaServerCert))
                 .with_no_client_auth(),
         );
         let port = server.port;
@@ -1653,7 +1599,7 @@ mod tests {
         let client_cfg = Arc::new(
             ClientConfig::builder()
                 .dangerous()
-                .with_custom_certificate_verifier(Arc::new(AcceptAnyCert))
+                .with_custom_certificate_verifier(Arc::new(AcceptAnyMtaServerCert))
                 .with_no_client_auth(),
         );
         let port = server.port;
@@ -1788,6 +1734,21 @@ mod tests {
         );
         assert_eq!(rx_decline.join().unwrap(), ReceiveOutcome::Declined);
         assert!(!save_dir.path().join("note.txt").exists());
+    }
+
+    #[test]
+    fn mta_client_verifier_accepts_distinct_ephemeral_certs() {
+        let cert1 = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let cert2 = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let verifier = AcceptAnyMtaServerCert;
+        let server_name = ServerName::try_from("192.168.49.1".to_owned()).unwrap();
+        let now = UnixTime::now();
+        verifier
+            .verify_server_cert(cert1.cert.der(), &[], &server_name, &[], now)
+            .unwrap();
+        verifier
+            .verify_server_cert(cert2.cert.der(), &[], &server_name, &[], now)
+            .unwrap();
     }
 
     #[test]

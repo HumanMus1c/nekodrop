@@ -404,6 +404,11 @@ fn query_current_profile(handle: &WlanHandle, iface_guid: Uuid) -> Option<String
     if rc != 0 || mem.0.is_null() || size < 520 {
         return None;
     }
+    // SAFETY: Offset 0 is `isState: WLAN_INTERFACE_STATE` (`1 = wlan_interface_state_connected`).
+    let is_state = unsafe { u32::from_le_bytes(std::slice::from_raw_parts(mem.0, 4).try_into().ok()?) };
+    if is_state != 1 {
+        return None;
+    }
     // SAFETY: Reading `strProfileName` UTF-16 slice starting at byte offset 8 inside `mem.0`.
     let name = unsafe {
         let raw = std::slice::from_raw_parts(mem.0.add(8).cast::<u16>(), 256);

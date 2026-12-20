@@ -147,6 +147,7 @@ pub struct P2pInfo {
     pub id: Option<String>,
     pub ssid: String,
     pub psk: String,
+    #[serde(default)]
     pub mac: String,
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -378,6 +379,18 @@ mod tests {
         assert!(serde_json::to_string(&compat)
             .unwrap()
             .contains("\"catShare\":1"));
+    }
+
+    #[test]
+    fn p2p_info_allows_missing_or_empty_mac() {
+        let missing = r#"{"ssid":"DIRECT-AB-123456","psk":"Passw0rd","port":8443}"#;
+        let parsed: P2pInfo = serde_json::from_str(missing).unwrap();
+        assert_eq!(parsed.mac, "");
+        assert_eq!(parsed.port, 8443);
+
+        let empty = r#"{"ssid":"DIRECT-AB-123456","psk":"Passw0rd","mac":"","port":8443}"#;
+        let parsed_empty: P2pInfo = serde_json::from_str(empty).unwrap();
+        assert_eq!(parsed_empty.mac, "");
     }
 
     #[test]
